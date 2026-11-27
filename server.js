@@ -59,7 +59,7 @@ const SITE = (process.env.SITE_URL || "https://hyundaimedi.com").replace(/\/$/, 
 const app = express();
 app.disable("x-powered-by");
 app.set("trust proxy", 1);
-app.get("/healthz", (_req, res) => res.type("text").send("ok"));
+app.get("/healthz", (_req, res) => res.status(200).send("ok"));
 app.use(guard.hostAllow);
 app.use((req, res, next) => {
   if (DEBUG || req.path === "/healthz") return next();
