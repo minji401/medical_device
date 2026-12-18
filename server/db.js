@@ -119,6 +119,10 @@ function usernameFromNote(note) {
 
 function mapUser(row) {
   if (!row) return null;
+  const careRole = row.care_role || "user";
+  const shopRole = row.shop_role || "user";
+  const isSuperAdmin = truthyFlag(row.is_super_admin);
+  const tv = Number(row.token_version);
   return {
     id: row.id,
     name: row.name,
@@ -127,6 +131,10 @@ function mapUser(row) {
     email: row.email || "",
     passwordHash: row.password_hash || row.password || "",
     role: row.role || "user",
+    careRole,
+    shopRole,
+    isSuperAdmin,
+    tokenVersion: Number.isInteger(tv) && tv > 0 ? tv : 1,
     heriumLinked: Boolean(Number(row.herium_linked)),
     heriumRelation: row.herium_relation || "",
     heriumNote: row.herium_note || "",
@@ -142,6 +150,11 @@ function mapUser(row) {
     googleId: row.google_id || "",
     createdAt: row.created_at
   };
+}
+
+function isShopAdmin(user) {
+  if (!user) return false;
+  return user.shopRole === "shop_admin" || Boolean(user.isSuperAdmin);
 }
 
 function mapOrderItemRow(row) {
@@ -268,6 +281,22 @@ function openTestSqlite() {
   driver = "sqlite";
 }
 
+function buildPgPoolConfig(url, env) {
+  const target = env || process.env;
+  const isLocal = url.indexOf("localhost") >= 0 || url.indexOf("127.0.0.1") >= 0;
+  const nodeEnv = String(target.NODE_ENV || "").trim().toLowerCase();
+  const isDev = nodeEnv === "development" || nodeEnv === "test";
+  const allowInsecureDev = isDev && String(target.PG_SSL_REJECT_UNAUTHORIZED || "").toLowerCase() === "false";
+  return {
+    connectionString: url,
+    ssl: isLocal ? false : { rejectUnauthorized: !allowInsecureDev },
+    max: 5,
+    connectionTimeoutMillis: 15000,
+    idleTimeoutMillis: 30000,
+    keepAlive: true
+  };
+}
+
 async function init() {
   fs.mkdirSync(DATA_DIR, { recursive: true });
   if (process.env.NODE_ENV === "test") {
@@ -277,16 +306,7 @@ async function init() {
   const url = process.env.DATABASE_URL;
   if (url) {
     const { Pool } = require("pg");
-    pool = new Pool({
-      connectionString: url,
-      ssl: url.indexOf("localhost") >= 0 || url.indexOf("127.0.0.1") >= 0
-        ? false
-        : { rejectUnauthorized: false },
-      max: 5,
-      connectionTimeoutMillis: 15000,
-      idleTimeoutMillis: 30000,
-      keepAlive: true
-    });
+    pool = new Pool(buildPgPoolConfig(url));
     driver = "pg";
     await runScript(SCHEMA);
     console.log("DB: PostgreSQL");
@@ -321,6 +341,20 @@ async function init() {
       approved_at TEXT
     )`
   );
+  try {
+    await exec(
+      "CREATE UNIQUE INDEX IF NOT EXISTS idx_payments_payment_key_unique ON payments(payment_key) WHERE payment_key IS NOT NULL"
+    );
+  } catch (_e) {}
+  for (const idxSql of [
+    "CREATE INDEX IF NOT EXISTS idx_orders_status_created ON orders(status, created_at)",
+    "CREATE INDEX IF NOT EXISTS idx_password_resets_token ON password_resets(token_hash)",
+    "CREATE INDEX IF NOT EXISTS idx_users_kakao_id ON users(kakao_id)",
+    "CREATE INDEX IF NOT EXISTS idx_users_naver_id ON users(naver_id)",
+    "CREATE INDEX IF NOT EXISTS idx_users_google_id ON users(google_id)"
+  ]) {
+    try { await exec(idxSql); } catch (_e) {}
+  }
   await exec(
     `CREATE TABLE IF NOT EXISTS product_stock (
       product_id TEXT PRIMARY KEY,
@@ -487,14 +521,9 @@ function mapHerium(row) {
     isActive: truthyFlag(row.is_active),
     isStaff: staff,
     isSuperuser: truthyFlag(row.is_superuser),
-    role: staff || profileRole === "admin" ? "admin" : profileRole,
+    role: profileRole,
     status: row.profile_status || "active"
   };
-}
-
-function heriumIsAdmin(herium) {
-  if (!herium) return false;
-  return Boolean(herium.isStaff || herium.isSuperuser || herium.role === "admin");
 }
 
 async function findDjangoAccount(login) {
@@ -634,14 +663,69 @@ async function linkSocial(id, provider, socialId) {
   await exec("UPDATE users SET " + col + " = ? WHERE id = ?", [String(socialId), id]);
 }
 
-async function updatePassword(id, passwordHash) {
-  await exec("UPDATE users SET password_hash = ? WHERE id = ?", [passwordHash, id]);
+async function bumpTokenVersion(id) {
+  if (!id) return 1;
+  await exec("UPDATE users SET token_version = COALESCE(token_version, 1) + 1 WHERE id = ?", [id]);
+  const rows = await exec("SELECT token_version FROM users WHERE id = ? LIMIT 1", [id]);
+  const tv = rows[0] ? Number(rows[0].token_version) : 1;
+  return Number.isInteger(tv) && tv > 0 ? tv : 1;
+}
+
+async function updatePassword(id, passwordHash, options) {
+  const bump = !options || options.bumpToken !== false;
+  if (bump) {
+    await exec(
+      "UPDATE users SET password_hash = ?, token_version = COALESCE(token_version, 1) + 1 WHERE id = ?",
+      [passwordHash, id]
+    );
+  } else {
+    await exec("UPDATE users SET password_hash = ? WHERE id = ?", [passwordHash, id]);
+  }
+}
+
+async function setShopRole(id, shopRole) {
+  const next = String(shopRole || "user") === "shop_admin" ? "shop_admin" : "user";
+  if (!id) return;
+  if (next === "user") {
+    await exec(
+      "UPDATE users SET shop_role = 'user', role = 'user', token_version = COALESCE(token_version, 1) + 1 WHERE id = ?",
+      [id]
+    );
+  } else {
+    await exec("UPDATE users SET shop_role = 'shop_admin' WHERE id = ?", [id]);
+  }
+}
+
+async function setCareRole(id, careRole) {
+  const allowed = ["user", "care_staff", "care_admin"];
+  const next = allowed.includes(String(careRole || "")) ? String(careRole) : "user";
+  if (!id) return;
+  if (next === "user") {
+    await exec(
+      "UPDATE users SET care_role = 'user', role = 'user', token_version = COALESCE(token_version, 1) + 1 WHERE id = ?",
+      [id]
+    );
+  } else {
+    await exec("UPDATE users SET care_role = ? WHERE id = ?", [next, id]);
+  }
+}
+
+async function setSuperAdmin(id, enabled) {
+  if (!id) return;
+  const val = driver === "pg" ? Boolean(enabled) : (enabled ? 1 : 0);
+  if (!enabled) {
+    await exec(
+      "UPDATE users SET is_super_admin = ?, role = 'user', token_version = COALESCE(token_version, 1) + 1 WHERE id = ?",
+      [val, id]
+    );
+  } else {
+    await exec("UPDATE users SET is_super_admin = ? WHERE id = ?", [val, id]);
+  }
 }
 
 async function setUserRole(id, role) {
-  const next = String(role || "user") === "admin" ? "admin" : "user";
-  if (!id) return;
-  await exec("UPDATE users SET role = ? WHERE id = ?", [next, id]);
+  const isAdmin = String(role || "user") === "admin";
+  await setShopRole(id, isAdmin ? "shop_admin" : "user");
 }
 
 async function updateBuyerProfile(id, fields) {
@@ -651,6 +735,10 @@ async function updateBuyerProfile(id, fields) {
   );
   if (Object.prototype.hasOwnProperty.call(fields, "email")) {
     await exec("UPDATE users SET email = ? WHERE id = ?", [fields.email || null, id]);
+  }
+  if (Object.prototype.hasOwnProperty.call(fields, "marketingAgreed")) {
+    const val = driver === "pg" ? Boolean(fields.marketingAgreed) : (fields.marketingAgreed ? 1 : 0);
+    await exec("UPDATE users SET marketing_agreed = ? WHERE id = ?", [val, id]);
   }
 }
 
@@ -666,15 +754,23 @@ async function findUserByNamePhone(name, phone) {
 }
 
 async function createUser(user) {
+  const careRole = ["user", "care_staff", "care_admin"].includes(user.careRole) ? user.careRole : "user";
+  const shopRole = user.shopRole === "shop_admin" ? "shop_admin" : "user";
+  const isSuper = driver === "pg" ? Boolean(user.isSuperAdmin) : (user.isSuperAdmin ? 1 : 0);
+  const tokenVersion = Number.isInteger(Number(user.tokenVersion)) && Number(user.tokenVersion) > 0 ? Number(user.tokenVersion) : 1;
   await exec(
-    `INSERT INTO users (id, name, phone, password_hash, role, herium_linked, herium_relation, herium_note, created_at, username, email, kakao_id, naver_id, google_id, guardian_name, age_14_agreed, marketing_agreed)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    `INSERT INTO users (id, name, phone, password_hash, role, care_role, shop_role, is_super_admin, token_version, herium_linked, herium_relation, herium_note, created_at, username, email, kakao_id, naver_id, google_id, guardian_name, age_14_agreed, marketing_agreed)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     [
       user.id,
       user.name,
       user.phone,
       user.passwordHash,
       user.role || "user",
+      careRole,
+      shopRole,
+      isSuper,
+      tokenVersion,
       user.heriumLinked ? 1 : 0,
       user.heriumRelation || "",
       user.heriumNote || "",
@@ -729,13 +825,15 @@ async function upsertProduct(row) {
 async function searchProducts(keyword) {
   const cleanKeyword = String(keyword || "").replace(/\s+/g, "");
   if (!cleanKeyword) return [];
-  const like = "%" + cleanKeyword + "%";
+  const escaped = cleanKeyword.replace(/[\\%_]/g, "\\$&");
+  const like = "%" + escaped + "%";
   const op = driver === "pg" ? "ILIKE" : "LIKE";
   return exec(
-    `SELECT * FROM products WHERE COALESCE(is_active, 1) != 0 AND (
-      REPLACE(COALESCE(name, ''), ' ', '') ${op} ?
-      OR REPLACE(COALESCE(category, ''), ' ', '') ${op} ?
-      OR REPLACE(COALESCE(description, ''), ' ', '') ${op} ?
+    `SELECT id, name, price, sale_price, stock, category, thumbnail_url, image_url, images, description, is_hygiene_product, is_active, created_at
+     FROM products WHERE COALESCE(is_active, 1) != 0 AND (
+      REPLACE(COALESCE(name, ''), ' ', '') ${op} ? ESCAPE '\\'
+      OR REPLACE(COALESCE(category, ''), ' ', '') ${op} ? ESCAPE '\\'
+      OR REPLACE(COALESCE(description, ''), ' ', '') ${op} ? ESCAPE '\\'
     ) ORDER BY created_at DESC`,
     [like, like, like]
   );
@@ -776,9 +874,30 @@ async function listProductReviews(productId) {
 
 async function userPurchasedProduct(userId, productId) {
   if (!userId || !productId) return false;
-  const orders = await listOrders({ userId });
-  const ok = { PAID: 1, PREPARING: 1, SHIPPING: 1, SHIPPED: 1, DELIVERED: 1 };
-  return orders.some((order) => ok[order.status] && (order.items || []).some((item) => String(item.id) === String(productId)));
+  const pid = String(productId);
+  const direct = await exec(
+    `SELECT 1 AS hit FROM orders o
+     JOIN order_items oi ON oi.order_id = o.id
+     WHERE o.user_id = ? AND o.status IN ('PAID','PREPARING','SHIPPING','SHIPPED','DELIVERED')
+       AND oi.product_id = ?
+     LIMIT 1`,
+    [userId, pid]
+  );
+  if (direct.length > 0) return true;
+  // 레거시 items_json 전용 주문 폴백 (order_items 없는 과거 데이터)
+  const legacyRows = await exec(
+    `SELECT items_json FROM orders
+     WHERE user_id = ? AND status IN ('PAID','PREPARING','SHIPPING','SHIPPED','DELIVERED')`,
+    [userId]
+  );
+  return legacyRows.some((r) => {
+    try {
+      const parsed = JSON.parse(r.items_json || "[]");
+      return Array.isArray(parsed) && parsed.some((item) => String(item.id || item.product_id) === pid);
+    } catch (_e) {
+      return false;
+    }
+  });
 }
 
 async function createProductReview(row) {
@@ -792,7 +911,7 @@ async function createProductReview(row) {
 
 async function listProductInquiries(productId, viewer) {
   const rows = await exec("SELECT * FROM product_inquiries WHERE product_id = ? ORDER BY created_at DESC", [productId]);
-  const isAdmin = viewer && (viewer.role === "admin" || viewer.isAdmin);
+  const isAdmin = isShopAdmin(viewer);
   return rows.map((row) => {
     const mine = viewer && String(viewer.id) === String(row.user_id);
     const secret = Number(row.is_secret) === 1;
@@ -863,9 +982,10 @@ async function upsertShopProfile(userId, fields) {
 
 async function withdrawUser(user) {
   const masked = ("w" + String(user.id).replace(/\W/g, "").slice(-10)).padEnd(11, "0").slice(0, 11);
+  const falseVal = driver === "pg" ? false : 0;
   await exec(
-    "UPDATE users SET name='탈퇴회원', guardian_name=NULL, email=NULL, phone=?, password_hash=?, withdrawn_at=? WHERE id=?",
-    [masked, user.passwordHash, new Date().toISOString(), user.id]
+    "UPDATE users SET name='탈퇴회원', guardian_name=NULL, email=NULL, phone=?, password_hash=?, role='user', care_role='user', shop_role='user', is_super_admin=?, token_version=COALESCE(token_version, 1) + 1, withdrawn_at=? WHERE id=?",
+    [masked, user.passwordHash, falseVal, new Date().toISOString(), user.id]
   );
 }
 
@@ -991,27 +1111,73 @@ async function attachItems(order) {
   return order;
 }
 
+async function attachItemsBatch(orders) {
+  if (!orders || !orders.length) return [];
+  const ids = orders.map((o) => o.id).filter(Boolean);
+  if (ids.length) {
+    try {
+      const placeholders = ids.map(() => "?").join(",");
+      const rows = await exec(
+        `SELECT id, order_id, product_id, product_name, option_text, unit_price, quantity, subtotal_amount
+         FROM order_items WHERE order_id IN (${placeholders})`,
+        ids
+      );
+      const byOrder = new Map();
+      for (const row of rows) {
+        const list = byOrder.get(row.order_id) || [];
+        list.push(row);
+        byOrder.set(row.order_id, list);
+      }
+      for (const order of orders) {
+        const itemRows = byOrder.get(order.id);
+        if (itemRows && itemRows.length) {
+          const prev = {};
+          (order.items || []).forEach((item) => { prev[item.id] = item; });
+          order.items = itemRows.map((row) => {
+            const item = mapOrderItemRow(row);
+            const old = prev[item.id] || {};
+            item.hygiene = Boolean(old.hygiene || old.isHygiene);
+            return item;
+          });
+        }
+        if (!order.orderName) order.orderName = orderModels.orderNameFromItems(order.items);
+      }
+      return orders;
+    } catch (_e) {}
+  }
+  for (const order of orders) {
+    if (!order.orderName) order.orderName = orderModels.orderNameFromItems(order.items);
+  }
+  return orders;
+}
+
 async function listOrders(opts) {
   const all = opts && opts.all;
   const userId = opts && opts.userId;
   const status = String((opts && opts.status) || "").trim();
+  const rawLimit = opts && opts.limit != null ? Number(opts.limit) : null;
+  const rawOffset = opts && opts.offset != null ? Number(opts.offset) : 0;
+  const hasLimit = Number.isInteger(rawLimit) && rawLimit > 0;
+  const limit = hasLimit ? Math.min(rawLimit, 200) : null;
+  const offset = Number.isInteger(rawOffset) && rawOffset >= 0 ? rawOffset : 0;
+  const pageSql = hasLimit ? " LIMIT ? OFFSET ?" : "";
+  const pageParams = hasLimit ? [limit, offset] : [];
   let rows;
   if (all) {
     if (status === "SHIPPING") {
-      rows = await exec("SELECT * FROM orders WHERE status IN ('SHIPPING','SHIPPED') ORDER BY created_at DESC");
+      rows = await exec("SELECT * FROM orders WHERE status IN ('SHIPPING','SHIPPED') ORDER BY created_at DESC" + pageSql, pageParams);
     } else if (status === "CANCELLED") {
-      rows = await exec("SELECT * FROM orders WHERE status IN ('CANCELLED','CANCELED') ORDER BY created_at DESC");
+      rows = await exec("SELECT * FROM orders WHERE status IN ('CANCELLED','CANCELED') ORDER BY created_at DESC" + pageSql, pageParams);
     } else if (status) {
-      rows = await exec("SELECT * FROM orders WHERE status = ? ORDER BY created_at DESC", [status]);
+      rows = await exec("SELECT * FROM orders WHERE status = ? ORDER BY created_at DESC" + pageSql, [status].concat(pageParams));
     } else {
-      rows = await exec("SELECT * FROM orders ORDER BY created_at DESC");
+      rows = await exec("SELECT * FROM orders ORDER BY created_at DESC" + pageSql, pageParams);
     }
   } else {
-    rows = await exec("SELECT * FROM orders WHERE user_id = ? ORDER BY created_at DESC", [userId]);
+    rows = await exec("SELECT * FROM orders WHERE user_id = ? ORDER BY created_at DESC" + pageSql, [userId].concat(pageParams));
   }
-  const orders = [];
-  for (const row of rows) orders.push(await attachItems(mapOrder(row)));
-  return orders;
+  const orders = rows.map(mapOrder).filter(Boolean);
+  return attachItemsBatch(orders);
 }
 
 async function findOrderById(id) {
@@ -1116,6 +1282,11 @@ async function createReadyOrder(order, items) {
   return withTransaction(async (tx) => {
     await writeReadyOrderRow(tx, Object.assign({}, order, { items: items || order.items }));
     await insertOrderItems(tx, order.id, items || order.items);
+    await tx(
+      `INSERT INTO payments (id, order_id, toss_order_id, payment_key, amount, status, method, stock_held, created_at, approved_at)
+       VALUES (?, ?, ?, NULL, ?, 'READY', NULL, 0, ?, NULL)`,
+      ["pay_" + crypto.randomUUID(), order.id, order.number, order.total || 0, order.createdAt || new Date().toISOString()]
+    );
     return mapOrder({
       id: order.id,
       number: order.number,
@@ -1164,8 +1335,9 @@ async function createPendingCheckout(order, items) {
       await writeReadyOrderRow(tx, Object.assign({}, order, { items: items || order.items }));
       await insertOrderItems(tx, order.id, items || order.items);
     }
-    const payRows = await tx("SELECT id FROM payments WHERE toss_order_id = ? LIMIT 1", [order.number]);
-    if (payRows.rows[0]) return { stockHeld: false, reused: true };
+    const payRows = await tx("SELECT id, status FROM payments WHERE toss_order_id = ? LIMIT 1", [order.number]);
+    const existingPay = payRows.rows[0];
+    if (existingPay && existingPay.status !== "READY") return { stockHeld: false, reused: true };
 
     let held = false;
     for (const item of items) {
@@ -1184,19 +1356,27 @@ async function createPendingCheckout(order, items) {
       }
       held = true;
     }
-    await tx(
-      `INSERT INTO payments (id, order_id, toss_order_id, payment_key, amount, status, method, stock_held, created_at, approved_at)
-       VALUES (?, ?, ?, NULL, ?, 'PENDING', NULL, ?, ?, NULL)`,
-      ["pay_" + crypto.randomUUID(), orderId, order.number, order.total || 0, held ? 1 : 0, order.createdAt || new Date().toISOString()]
-    );
+    if (existingPay) {
+      await tx(
+        "UPDATE payments SET amount = ?, status = 'PENDING', stock_held = ? WHERE id = ?",
+        [order.total || 0, held ? 1 : 0, existingPay.id]
+      );
+    } else {
+      await tx(
+        `INSERT INTO payments (id, order_id, toss_order_id, payment_key, amount, status, method, stock_held, created_at, approved_at)
+         VALUES (?, ?, ?, NULL, ?, 'PENDING', NULL, ?, ?, NULL)`,
+        ["pay_" + crypto.randomUUID(), orderId, order.number, order.total || 0, held ? 1 : 0, order.createdAt || new Date().toISOString()]
+      );
+    }
     return { stockHeld: held };
   });
 }
 
 async function applyPaymentResult(tossOrderId, next) {
   return withTransaction(async (tx) => {
-    const orderRows = await tx("SELECT * FROM orders WHERE number = ? LIMIT 1", [tossOrderId]);
-    const payRows = await tx("SELECT * FROM payments WHERE toss_order_id = ? LIMIT 1", [tossOrderId]);
+    const lock = driver === "pg" ? " FOR UPDATE" : "";
+    const orderRows = await tx("SELECT * FROM orders WHERE number = ?" + lock, [tossOrderId]);
+    const payRows = await tx("SELECT * FROM payments WHERE toss_order_id = ?" + lock, [tossOrderId]);
     if (!orderRows.rows[0] || !payRows.rows[0]) return null;
     const order = mapOrder(orderRows.rows[0]);
     const payment = mapPayment(payRows.rows[0]);
@@ -1205,7 +1385,7 @@ async function applyPaymentResult(tossOrderId, next) {
     if (fulfillment.indexOf(order.status) >= 0 && orderStatus === "PAID") orderStatus = order.status;
     if (next.releaseStock && Number(payRows.rows[0].stock_held) === 1) {
       for (const item of order.items || []) {
-        const found = await tx("SELECT qty FROM product_stock WHERE product_id = ?", [item.id]);
+        const found = await tx("SELECT qty FROM product_stock WHERE product_id = ?" + lock, [item.id]);
         if (!found.rows.length) continue;
         await tx("UPDATE product_stock SET qty = qty + ? WHERE product_id = ?", [item.qty, item.id]);
         await tx("UPDATE products SET stock = stock + ? WHERE id = ?", [item.qty, item.id]);
@@ -1423,20 +1603,41 @@ async function listCartItems(userId) {
 
 async function replaceCartItems(userId, items) {
   if (!userId) return [];
+  if (!Array.isArray(items)) {
+    const err = new Error("장바구니 형식이 올바르지 않습니다.");
+    err.status = 400;
+    throw err;
+  }
+  if (items.length > 50) {
+    const err = new Error("장바구니에는 최대 50개 상품까지 담을 수 있습니다.");
+    err.status = 400;
+    throw err;
+  }
   const now = new Date().toISOString();
   const cleaned = [];
   const seen = new Set();
-  (items || []).forEach((item) => {
-    const id = String(item.id || item.product_id || "").trim();
-    const qty = Math.max(0, Math.min(20, Number(item.qty || item.quantity) || 0));
-    if (!id || seen.has(id) || qty < 1) return;
+  for (const item of items) {
+    const id = String((item && (item.id || item.product_id)) || "").trim();
+    const rawQty = item && (item.qty !== undefined ? item.qty : item.quantity);
+    const qty = Number(rawQty);
+    if (!id) {
+      const err = new Error("상품 정보가 올바르지 않습니다.");
+      err.status = 400;
+      throw err;
+    }
+    if (!Number.isInteger(qty) || qty < 1 || qty > 20) {
+      const err = new Error("수량은 1~20 사이의 정수여야 합니다.");
+      err.status = 400;
+      throw err;
+    }
+    if (seen.has(id)) continue;
     seen.add(id);
     cleaned.push({
       id,
       qty,
-      option_text: String(item.option_text || "").slice(0, 80)
+      option_text: String((item && item.option_text) || "").slice(0, 80)
     });
-  });
+  }
   await withTransaction(async (tx) => {
     await tx("DELETE FROM cart_items WHERE user_id = ?", [userId]);
     for (const row of cleaned) {
@@ -1514,14 +1715,19 @@ async function closePasswordHelp(id) {
 
 module.exports = {
   init,
+  buildPgPoolConfig,
   findUserById,
   findUserByPhone,
   findUserByUsername,
   findUserByLogin,
   findHeriumAccount,
   findHeriumByNamePhone,
-  heriumIsAdmin,
+  isShopAdmin,
   setUserRole,
+  setShopRole,
+  setCareRole,
+  setSuperAdmin,
+  bumpTokenVersion,
   setUsername,
   findUserBySocial,
   findUserByEmail,

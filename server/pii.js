@@ -3,8 +3,15 @@ const crypto = require("crypto");
 const PREFIX = "enc1:";
 const DEV_KEY = Buffer.from("0123456789abcdef0123456789abcdef");
 
-function key() {
-  const raw = String(process.env.DATA_ENCRYPTION_KEY || "").trim();
+function isDevOrTest(env) {
+  const target = env || process.env;
+  const nodeEnv = String(target.NODE_ENV || "").trim().toLowerCase();
+  return nodeEnv === "development" || nodeEnv === "test";
+}
+
+function key(env) {
+  const target = env || process.env;
+  const raw = String(target.DATA_ENCRYPTION_KEY || "").trim();
   if (raw) {
     const decoded = Buffer.from(raw, "base64");
     if (decoded.length !== 32) {
@@ -12,8 +19,8 @@ function key() {
     }
     return decoded;
   }
-  if (process.env.NODE_ENV === "production") {
-    throw new Error("DATA_ENCRYPTION_KEY가 필요합니다.");
+  if (!isDevOrTest(target)) {
+    throw new Error("운영 환경에는 DATA_ENCRYPTION_KEY가 필요합니다.");
   }
   return DEV_KEY;
 }
@@ -42,7 +49,11 @@ function decryptText(value) {
 
 function cleanText(value, limit) {
   const text = String(value || "").replace(/\u0000/g, "").trim().slice(0, limit);
-  if (/<\s*\/?\s*script/i.test(text)) {
+  if (
+    /<\s*\/?\s*(script|iframe|object|embed|svg|style|link|meta|base|form)\b/i.test(text) ||
+    /\bon[a-z]+\s*=/i.test(text) ||
+    /javascript\s*:/i.test(text)
+  ) {
     const err = new Error("허용되지 않는 내용입니다.");
     err.status = 400;
     throw err;
@@ -50,4 +61,4 @@ function cleanText(value, limit) {
   return text;
 }
 
-module.exports = { encryptText, decryptText, cleanText };
+module.exports = { encryptText, decryptText, cleanText, key, isDevOrTest };

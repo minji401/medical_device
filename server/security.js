@@ -28,18 +28,26 @@ async function sendResetMail(to, link, siteName) {
     host: process.env.EMAIL_HOST,
     port,
     secure: port === 465,
+    connectionTimeout: 10000,
+    greetingTimeout: 10000,
+    socketTimeout: 10000,
     auth: {
       user: process.env.EMAIL_HOST_USER,
       pass: process.env.EMAIL_HOST_PASSWORD
     }
   });
+  const sender = process.env.EMAIL_FROM || process.env.EMAIL_HOST_USER;
+  const supportPhone = process.env.SUPPORT_PHONE || "054-334-9986";
   await transporter.sendMail({
-    from: process.env.EMAIL_FROM || process.env.EMAIL_HOST_USER,
+    from: siteName + " <" + sender + ">",
     to,
-    subject: siteName + " 비밀번호 재설정",
-    text: "아래 주소에서 새 비밀번호를 정해 주세요. 이 링크는 30분 뒤에 만료됩니다.\n\n"
+    subject: "[" + siteName + "] 비밀번호 재설정 안내",
+    text: "안녕하세요, " + siteName + "입니다.\n\n"
+      + "아래 주소에서 새 비밀번호를 설정해 주세요. 이 링크는 30분 뒤에 만료됩니다.\n\n"
       + link
-      + "\n\n본인이 요청하지 않았다면 이 메일을 무시하세요."
+      + "\n\n본인이 요청하지 않았다면 이 메일을 무시하세요.\n"
+      + "발신: " + siteName + " (고객센터: " + supportPhone + ")\n"
+      + "※ 본 메일은 비밀번호 재설정 요청에 따른 안내 전용(발신전용) 메일입니다."
   });
 }
 

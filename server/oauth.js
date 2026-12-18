@@ -27,7 +27,8 @@ function authorizeUrl(site, provider, state) {
 }
 
 async function readJson(url, opts) {
-  const res = await fetch(url, opts);
+  const reqOpts = Object.assign({}, opts || {}, { signal: AbortSignal.timeout(10000) });
+  const res = await fetch(url, reqOpts);
   const data = await res.json().catch(() => ({}));
   if (!res.ok) throw new Error(data.error_description || data.message || "소셜 로그인에 실패했습니다.");
   return data;
@@ -52,7 +53,13 @@ async function profile(site, provider, code) {
     });
     const acc = me.kakao_account || {};
     const name = (acc.profile && acc.profile.nickname) || "카카오회원";
-    return { id: String(me.id), name, email: acc.email || "", phone: acc.phone_number || "" };
+    return {
+      id: String(me.id),
+      name,
+      email: acc.email || "",
+      emailVerified: Boolean(acc.is_email_valid && acc.is_email_verified),
+      phone: acc.phone_number || ""
+    };
   }
   if (provider === "naver") {
     const token = await readJson("https://nid.naver.com/oauth2.0/token", {
@@ -70,7 +77,13 @@ async function profile(site, provider, code) {
       headers: { Authorization: "Bearer " + token.access_token }
     });
     const acc = me.response || {};
-    return { id: String(acc.id || ""), name: acc.name || acc.nickname || "네이버회원", email: acc.email || "", phone: acc.mobile || "" };
+    return {
+      id: String(acc.id || ""),
+      name: acc.name || acc.nickname || "네이버회원",
+      email: acc.email || "",
+      emailVerified: Boolean(acc.email),
+      phone: acc.mobile || ""
+    };
   }
   const token = await readJson("https://oauth2.googleapis.com/token", {
     method: "POST",
@@ -86,7 +99,13 @@ async function profile(site, provider, code) {
   const me = await readJson("https://www.googleapis.com/oauth2/v2/userinfo", {
     headers: { Authorization: "Bearer " + token.access_token }
   });
-  return { id: String(me.id || ""), name: me.name || "구글회원", email: me.email || "", phone: "" };
+  return {
+    id: String(me.id || ""),
+    name: me.name || "구글회원",
+    email: me.email || "",
+    emailVerified: Boolean(me.verified_email),
+    phone: ""
+  };
 }
 
 function randomState() {

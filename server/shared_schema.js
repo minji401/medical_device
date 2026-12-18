@@ -72,7 +72,11 @@ const TABLES = [
 const USER_COLUMNS = [
   ["marketing_agreed", "INTEGER NOT NULL DEFAULT 0"],
   ["age_14_agreed", "INTEGER NOT NULL DEFAULT 0"],
-  ["withdrawn_at", "TEXT"]
+  ["withdrawn_at", "TEXT"],
+  ["care_role", "TEXT NOT NULL DEFAULT 'user'"],
+  ["shop_role", "TEXT NOT NULL DEFAULT 'user'"],
+  ["is_super_admin", "BOOLEAN NOT NULL DEFAULT FALSE"],
+  ["token_version", "INTEGER NOT NULL DEFAULT 1"]
 ];
 
 const ORDER_COLUMNS = [
@@ -113,6 +117,18 @@ async function apply(exec, driver) {
       else await exec("ALTER TABLE users ADD COLUMN " + name + " " + type);
     } catch (_e) {}
   }
+  try {
+    await exec(
+      `UPDATE users
+       SET care_role = 'care_admin',
+           shop_role = 'shop_admin',
+           is_super_admin = ${driver === "pg" ? "TRUE" : "1"}
+       WHERE role = 'admin'
+         AND COALESCE(care_role, 'user') = 'user'
+         AND COALESCE(shop_role, 'user') = 'user'
+         AND (is_super_admin IS NULL OR is_super_admin = ${driver === "pg" ? "FALSE" : "0"})`
+    );
+  } catch (_e) {}
   for (const [name, type] of ORDER_COLUMNS) {
     try {
       if (driver === "pg") {

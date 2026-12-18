@@ -20,6 +20,12 @@ function authHeader() {
   return "Basic " + Buffer.from(tossKeys().secret + ":").toString("base64");
 }
 
+function timingSafeEqualStr(a, b) {
+  const ha = crypto.createHash("sha256").update(String(a || ""), "utf8").digest();
+  const hb = crypto.createHash("sha256").update(String(b || ""), "utf8").digest();
+  return crypto.timingSafeEqual(ha, hb);
+}
+
 function httpStatus(err, fallback) {
   const n = Number(err && err.status);
   if (n >= 400 && n < 600) return n;
@@ -44,7 +50,8 @@ async function tossRequest(path, options) {
         Authorization: authHeader(),
         "Content-Type": "application/json"
       },
-      body: options && options.body ? JSON.stringify(options.body) : undefined
+      body: options && options.body ? JSON.stringify(options.body) : undefined,
+      signal: AbortSignal.timeout(10000)
     });
     const data = await res.json().catch(() => ({}));
     if (!res.ok) {
@@ -237,6 +244,16 @@ async function confirmTossOrder({ paymentKey, orderId, amount, ip }) {
       throw err;
     }
     if (order.status === "PAID") {
+      const existingPay = await db.findPaymentByTossOrderId(number).catch(() => null);
+      const savedKey = (existingPay && existingPay.paymentKey) || order.paymentKey || "";
+      if (savedKey && savedKey !== key) {
+        try {
+          await db.writeAudit("system", "payment_key_mismatch", number, ip || "");
+        } catch (_e) {}
+        const err = new Error("이미 다른 결제로 완료된 주문입니다.");
+        err.status = 409;
+        throw err;
+      }
       const paidIds = (order.items || []).map((item) => item.id || item.product_id).filter(Boolean);
       return { ok: true, already: true, status: "PAID", orderId: order.number, amount: order.total, productIds: paidIds };
     }
@@ -269,27 +286,48 @@ async function confirmTossOrder({ paymentKey, orderId, amount, ip }) {
       throw err;
     }
     let tossPayment = null;
+    let confirmedByThisCall = false;
     try {
       tossPayment = await tossRequest("/confirm", {
         method: "POST",
         body: { paymentKey: key, orderId: number, amount: expected }
       });
+      confirmedByThisCall = true;
     } catch (_err) {
       tossPayment = await tossRequest("/" + encodeURIComponent(key)).catch(() => null);
-      if (!tossPayment || String(tossPayment.orderId) !== number || Number(tossPayment.totalAmount) !== expected) {
+      if (!tossPayment) {
         const err = new Error("결제가 승인되지 않았습니다.");
         err.status = 400;
         throw err;
       }
     }
-    if (!tossPayment || String(tossPayment.orderId) !== number || Number(tossPayment.totalAmount) !== expected) {
+    const orderIdMatched = Boolean(tossPayment && String(tossPayment.orderId) === number);
+    const amountMatched = Boolean(tossPayment && Number(tossPayment.totalAmount) === expected);
+    if (!tossPayment || !orderIdMatched || !amountMatched) {
       try {
-        await db.writeAudit("system", "payment_tamper", number + ":toss=" + (tossPayment && tossPayment.totalAmount), ip || "");
+        await db.writeAudit(
+          "system",
+          "payment_tamper",
+          number + ":tossOrder=" + (tossPayment && tossPayment.orderId) + ":tossAmount=" + (tossPayment && tossPayment.totalAmount),
+          ip || ""
+        );
       } catch (_e) {}
-      try { await cancelTossPayment(key, "금액 불일치 자동취소"); } catch (_e) {}
+      // 타인의 정상 결제(orderId 불일치)는 절대 자동 취소하지 않고,
+      // 동일 주문번호에 대해 승인 금액이 불일치하는 경우에만 자동 취소한다.
+      if (orderIdMatched && (confirmedByThisCall || !amountMatched) && tossPayment.status === "DONE") {
+        try { await cancelTossPayment(key, "금액 불일치 자동취소"); } catch (_e) {}
+      }
       const err = new Error("결제 금액이 주문 금액과 다릅니다.");
       err.status = 400;
       err.tamper = true;
+      throw err;
+    }
+    if (String(tossPayment.status || "") !== "DONE") {
+      try {
+        await db.writeAudit("system", "payment_not_done", number + ":status=" + String(tossPayment.status || ""), ip || "");
+      } catch (_e) {}
+      const err = new Error("결제가 완료되지 않았습니다.");
+      err.status = 400;
       throw err;
     }
     try {
@@ -365,6 +403,18 @@ function attach(app, deps) {
       if (parsed.data.order_id) {
         savedOrder = await db.findOrderByNumber(parsed.data.order_id);
         if (!savedOrder) return res.status(404).json({ error: "가주문을 찾을 수 없습니다." });
+        const isAdmin = db.isShopAdmin(user);
+        if (savedOrder.userId) {
+          if (!user) return res.status(401).json({ error: "로그인이 필요합니다." });
+          if (!isAdmin && savedOrder.userId !== user.id) {
+            return res.status(403).json({ error: "본인 주문만 결제할 수 있습니다." });
+          }
+        } else if (!isAdmin) {
+          const savedPhone = normalizePhone(savedOrder.phone || "");
+          if (!savedPhone || savedPhone !== phone) {
+            return res.status(403).json({ error: "주문자 정보가 일치하지 않습니다." });
+          }
+        }
         const ready = savedOrder.status === "READY" || savedOrder.status === "PENDING";
         if (!ready) return res.status(409).json({ error: "이미 처리된 주문입니다." });
       }
@@ -374,7 +424,8 @@ function attach(app, deps) {
       } catch (err) {
         return res.status(err.status || 400).json({ error: err.message || "주문할 상품을 확인해 주세요." });
       }
-      if (!built.items.length || built.items.length !== requested.filter((row) => row && row.id).length) {
+      const uniqueRequested = new Set(requested.map((row) => row && row.id).filter(Boolean)).size;
+      if (!built.items.length || built.items.length !== uniqueRequested) {
         return res.status(400).json({ error: "주문할 상품을 확인해 주세요." });
       }
       const priced = withShipping(built.total);
@@ -461,8 +512,25 @@ function attach(app, deps) {
 
   app.post("/api/payments/fail", async (req, res) => {
     try {
-      const orderId = String((req.body && req.body.orderId) || "");
-      if (!orderId) return res.json({ ok: true });
+      const orderId = String((req.body && req.body.orderId) || "").trim();
+      if (!orderId) return res.status(400).json({ error: "주문번호가 필요합니다." });
+      const order = await db.findOrderByNumber(orderId);
+      if (!order) return res.status(404).json({ error: "주문을 찾을 수 없습니다." });
+      const user = await currentUser(req);
+      const isAdmin = db.isShopAdmin(user);
+      if (order.userId) {
+        if (!user) return res.status(401).json({ error: "로그인이 필요합니다." });
+        if (!isAdmin && order.userId !== user.id) {
+          return res.status(403).json({ error: "본인 주문만 취소할 수 있습니다." });
+        }
+      } else if (!isAdmin) {
+        const orderPhone = normalizePhone(order.phone || "");
+        const givenPhone = normalizePhone((req.body && req.body.phone) || "");
+        if (!orderPhone || !givenPhone || orderPhone !== givenPhone) {
+          return res.status(403).json({ error: "본인 주문만 취소할 수 있습니다." });
+        }
+      }
+      if (order.status === "PAID") return res.json({ ok: true });
       const saved = await db.findPaymentByTossOrderId(orderId);
       if (!saved || saved.status === "PAID") return res.json({ ok: true });
       await db.applyPaymentResult(orderId, {
@@ -478,19 +546,21 @@ function attach(app, deps) {
 
   app.post("/api/payments/webhook", async (req, res) => {
     try {
-      if (!tossKeys().secret) return res.status(200).json({ ok: true });
-      // 테스트·개발자센터에서 웹훅 시크릿이 안 보여도 동작. 값이 있을 때만 Authorization 검사.
+      if (!tossKeys().secret) return res.status(503).json({ ok: false, error: "결제 설정이 없습니다." });
       const expectedAuth = String(process.env.TOSS_WEBHOOK_SECRET || "").trim();
       const webhookSecretReady = expectedAuth.length >= 8
         && expectedAuth !== "undefined"
         && expectedAuth !== "null";
-      if (webhookSecretReady) {
-        const given = String(req.get("authorization") || "");
-        const ok = given === expectedAuth || given === "Basic " + Buffer.from(expectedAuth + ":").toString("base64");
-        if (!ok) {
-          require("./security_log").event("webhook_auth_fail", { ip: req.ip || "" });
-          return res.status(401).json({ ok: false });
-        }
+      if (!webhookSecretReady) {
+        require("./security_log").event("webhook_secret_missing", { ip: req.ip || "" });
+        return res.status(503).json({ ok: false, error: "웹훅 보안 설정이 필요합니다." });
+      }
+      const given = String(req.get("authorization") || "");
+      const basicExpected = "Basic " + Buffer.from(expectedAuth + ":").toString("base64");
+      const ok = timingSafeEqualStr(given, expectedAuth) || timingSafeEqualStr(given, basicExpected);
+      if (!ok) {
+        require("./security_log").event("webhook_auth_fail", { ip: req.ip || "" });
+        return res.status(401).json({ ok: false });
       }
       const body = req.body || {};
       const data = body.data && body.data.paymentKey ? body.data : body;
@@ -503,6 +573,12 @@ function attach(app, deps) {
       const expected = Number(order.totalAmount != null ? order.totalAmount : order.total);
       if (Number(looked.totalAmount) !== expected) {
         await db.writeAudit("system", "webhook_tamper", looked.orderId + ":" + looked.totalAmount, req.ip || "");
+        const st = String(looked.status || "");
+        if (st !== "CANCELED" && st !== "EXPIRED" && st !== "ABORTED") {
+          try { await cancelTossPayment(paymentKey, "웹훅 금액 불일치 자동취소"); } catch (cancelErr) {
+            console.error("webhook mismatch cancel failed", cancelErr && cancelErr.message);
+          }
+        }
         return res.status(200).json({ ok: true });
       }
       await applyVerified(looked);

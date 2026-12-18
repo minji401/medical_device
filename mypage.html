@@ -20,7 +20,7 @@
     <div class="wrap mypage-grid">
       <div class="admin-mypage-banner" id="admin-mypage-banner" hidden>
         <p>현재 관리자 계정으로 접속 중입니다.</p>
-        <a class="btn btn-teal" id="admin-dash-link" href="/hyundai-control-99">관리자 전용 대시보드로 이동</a>
+        <a class="btn btn-teal" id="admin-dash-link" href="#">관리자 전용 대시보드로 이동</a>
       </div>
 
       <article class="panel mypage-card">
@@ -30,7 +30,7 @@
             <p id="account-phone" class="muted"></p>
           </div>
           <div style="display:flex;gap:8px;flex-wrap:wrap">
-            <a class="btn btn-outline" id="admin-link" href="/hyundai-control-99" hidden>관리자</a>
+            <a class="btn btn-outline" id="admin-link" href="#" hidden>관리자</a>
             <button class="btn btn-outline" id="logout-btn" type="button" data-logout>로그아웃</button>
           </div>
         </div>
@@ -77,6 +77,10 @@
             <label>새 비밀번호</label>
             <input name="newPassword" type="password" placeholder="영문, 숫자, 특수문자 포함 8~16자" autocomplete="new-password" />
             <small class="form-text text-muted">영문, 숫자, 특수문자 포함 8~16자로 입력해 주세요.</small>
+            <label class="consent-row" style="margin-top:12px">
+              <input type="checkbox" name="marketingAgreed" />
+              <span>[선택] 혜택·이벤트 등 마케팅 정보 수신 동의 (언제든 철회 가능)</span>
+            </label>
             <p class="form-error" id="profile-error" hidden></p>
             <button class="btn btn-teal" type="submit" style="margin-top:12px">정보 수정</button>
           </form>
@@ -104,7 +108,6 @@
     </div>
   </section>
   <div id="site-footer"></div>
-  <script src="https://t1.daumcdn.net/mapjsapi/bundle/postcode/prod/postcode.v2.js"></script>
   <script src="js/data.js"></script>
   <script src="js/app.js"></script>
   <script>Oncare.initAccount();</script>

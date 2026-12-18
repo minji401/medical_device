@@ -9,7 +9,10 @@ function signupBody(email) {
     phone: "01012345678",
     password: "GoodPass1!",
     passwordConfirm: "GoodPass1!",
-    age14: true
+    age14: true,
+    termsAgree: true,
+    privacyAgree: true,
+    jointUseAgree: true
   };
 }
 

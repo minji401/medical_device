@@ -69,7 +69,6 @@ function securityHeaders(req, res, next) {
   res.setHeader("X-Content-Type-Options", "nosniff");
   res.setHeader("X-Frame-Options", "DENY");
   res.setHeader("Referrer-Policy", "strict-origin-when-cross-origin");
-  res.setHeader("X-XSS-Protection", "1; mode=block");
   if (!isDebug()) {
     res.setHeader("Strict-Transport-Security", "max-age=31536000; includeSubDomains; preload");
   }
@@ -77,14 +76,14 @@ function securityHeaders(req, res, next) {
   const daum = "https://t1.daumcdn.net https://t1.kakaocdn.net https://postcode.map.daum.net https://postcode.map.kakao.com https://*.daum.net https://*.kakao.com https://*.daumcdn.net https://*.kakaocdn.net";
   if (isCheckoutPath(req.path)) {
     res.setHeader("Content-Security-Policy", [
-      "default-src 'self' https: wss: blob: data:",
-      "script-src 'self' 'unsafe-inline' https:",
-      "style-src 'self' 'unsafe-inline' https:",
-      "img-src 'self' data: https:",
-      "font-src 'self' https: data:",
-      "connect-src 'self' https: wss:",
-      "frame-src 'self' https:",
-      "form-action 'self' https:",
+      "default-src 'self'",
+      "script-src 'self' 'unsafe-inline' https://js.tosspayments.com " + toss + " " + daum,
+      "style-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net https://cdnjs.cloudflare.com https://fonts.googleapis.com " + toss + " " + daum,
+      "img-src 'self' data: " + toss + " " + daum,
+      "font-src 'self' https://cdn.jsdelivr.net https://cdnjs.cloudflare.com https://fonts.gstatic.com data:",
+      "connect-src 'self' " + toss + " wss://*.tosspayments.com https://api.tosspayments.com https://event.tosspayments.com https://log.tosspayments.com " + daum,
+      "frame-src 'self' " + toss + " " + daum,
+      "form-action 'self' " + toss,
       "frame-ancestors 'none'",
       "object-src 'none'",
       "base-uri 'self'"
@@ -110,7 +109,7 @@ function securityHeaders(req, res, next) {
 }
 
 function requireFetchHeader(req, res, next) {
-  if (req.method !== "POST" && req.method !== "PATCH" && req.method !== "DELETE") return next();
+  if (req.method !== "POST" && req.method !== "PUT" && req.method !== "PATCH" && req.method !== "DELETE") return next();
   const p = String(req.path || "");
   if (p === "/api/payments/webhook") return next();
   if (!p.startsWith("/api/") && !p.startsWith("/orders/")) return next();

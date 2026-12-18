@@ -30,7 +30,8 @@ const oauth = require("./server/oauth");
 const security = require("./server/security");
 const payments = require("./server/payments");
 const guard = require("./server/guard");
-const { cleanText } = require("./server/pii");
+const pii = require("./server/pii");
+const { cleanText } = pii;
 const passwords = require("./server/passwords");
 const productStore = require("./server/products");
 const orderUrls = require("./server/orders/urls");
@@ -41,14 +42,34 @@ const ROOT = __dirname;
 const PORT = Number(process.env.PORT) || 3000;
 const DEBUG = String(process.env.DEBUG || "False").toLowerCase() === "true" || process.env.DEBUG === "1";
 const IS_PROD = process.env.NODE_ENV === "production";
-const SECRET = process.env.SESSION_SECRET || (DEBUG ? "hyundai-medical-dev-secret" : "");
+const DEV_SESSION_SECRET = "hyundai-medical-dev-secret";
+
+function validateRequiredSecrets(env) {
+  const target = env || process.env;
+  if (pii.isDevOrTest(target)) return;
+  const sessionSecret = String(target.SESSION_SECRET || "").trim();
+  if (!sessionSecret || sessionSecret === DEV_SESSION_SECRET) {
+    throw new Error("운영 환경에는 SESSION_SECRET 환경변수가 필요합니다.");
+  }
+  const jwtSecret = String(target.JWT_SECRET || "").trim();
+  if (!jwtSecret || jwtSecret === DEV_SESSION_SECRET) {
+    throw new Error("운영 환경에는 JWT_SECRET 환경변수가 필요합니다.");
+  }
+  pii.key(target);
+}
+
+try {
+  validateRequiredSecrets(process.env);
+} catch (err) {
+  console.error(err && err.message ? err.message : err);
+  process.exit(1);
+}
+
+const SECRET = process.env.SESSION_SECRET || (pii.isDevOrTest(process.env) ? DEV_SESSION_SECRET : "");
 const JWT_SECRET = process.env.JWT_SECRET || SECRET;
 const COOKIE = "hm_session";
 const ADMIN_URL_PATH = String(process.env.ADMIN_URL_PATH || "hyundai-control-99").replace(/^\/+|\/+$/g, "") || "hyundai-control-99";
-if (process.env.NODE_ENV !== "test" && !DEBUG && !SECRET) {
-  console.error("SESSION_SECRET이 없습니다. 배포 환경변수에 넣어 주세요.");
-  process.exit(1);
-}
+const asyncHandler = (fn) => (req, res, next) => Promise.resolve(fn(req, res, next)).catch(next);
 
 const catalog = vm.runInNewContext(
   fs.readFileSync(path.join(ROOT, "js", "data.js"), "utf8") + "\n({ PRODUCTS, GROUPS, CATEGORIES, copay, productById, productGroup, isWelfare })"
@@ -82,10 +103,11 @@ const pages = [
   "login", "signup", "find-id", "find-password", "reset-password", "account", "mypage", "orders", "checkout", "payment-success", "payment-fail", "sitemap", "privacy", "terms", "returns"
 ];
 
-const staticOpts = { dotfiles: "deny", index: false, fallthrough: true };
+const staticOpts = { dotfiles: "deny", index: false, fallthrough: true, maxAge: IS_PROD ? "7d" : 0 };
+const uploadStaticOpts = { dotfiles: "deny", index: false, fallthrough: true, maxAge: IS_PROD ? "30d" : 0 };
 app.use("/css", express.static(path.join(ROOT, "css"), staticOpts));
 app.use("/js", express.static(path.join(ROOT, "js"), staticOpts));
-app.use("/uploads", express.static(path.join(ROOT, "uploads"), staticOpts));
+app.use("/uploads", express.static(path.join(ROOT, "uploads"), uploadStaticOpts));
 
 pages.forEach((name) => {
   const file = path.join(ROOT, name + ".html");
@@ -103,11 +125,11 @@ app.get("/returns/", (_req, res) => res.sendFile(path.join(ROOT, "returns.html")
 function sendAdmin(req, res) {
   res.sendFile(path.join(ROOT, "admin.html"));
 }
-app.get("/" + ADMIN_URL_PATH, sendAdmin);
-app.get("/" + ADMIN_URL_PATH + ".html", sendAdmin);
+app.get("/" + ADMIN_URL_PATH, requireAdmin, sendAdmin);
+app.get("/" + ADMIN_URL_PATH + ".html", requireAdmin, sendAdmin);
 if (DEBUG) {
-  app.get("/admin", sendAdmin);
-  app.get("/admin.html", sendAdmin);
+  app.get("/admin", requireAdmin, sendAdmin);
+  app.get("/admin.html", requireAdmin, sendAdmin);
 } else {
   app.get("/admin", (_req, res) => res.status(404).sendFile(path.join(ROOT, "404.html")));
   app.get("/admin.html", (_req, res) => res.status(404).sendFile(path.join(ROOT, "404.html")));
@@ -134,16 +156,12 @@ app.get("/robots.txt", (_req, res) => {
       "Allow: /",
       "Disallow: /admin/",
       "Disallow: /admin.html",
-      "Disallow: /" + ADMIN_URL_PATH,
-      "Disallow: /" + ADMIN_URL_PATH + ".html",
       "Disallow: /api/",
       "",
       "User-agent: Yeti",
       "Allow: /",
       "Disallow: /admin/",
       "Disallow: /admin.html",
-      "Disallow: /" + ADMIN_URL_PATH,
-      "Disallow: /" + ADMIN_URL_PATH + ".html",
       "Disallow: /api/",
       "",
       "Sitemap: https://hyundaimedi.com/sitemap.xml",
@@ -223,9 +241,11 @@ function staffPlaceholderPhone(username) {
 
 function issueAccessToken(user) {
   const header = Buffer.from(JSON.stringify({ alg: "HS256", typ: "JWT" })).toString("base64url");
+  const ver = Number(user && user.tokenVersion) > 0 ? Number(user.tokenVersion) : 1;
   const payload = Buffer.from(JSON.stringify({
     sub: user.id,
-    role: user.role || "user",
+    role: db.isShopAdmin(user) ? "shop_admin" : "user",
+    ver,
     iat: Math.floor(Date.now() / 1000),
     exp: Math.floor(Date.now() / 1000) + 14 * 24 * 60 * 60
   })).toString("base64url");
@@ -281,8 +301,11 @@ function parseCookies(req) {
   return out;
 }
 
-function setSession(res, userId) {
-  const token = sign({ uid: userId, exp: Date.now() + 14 * 24 * 60 * 60 * 1000 });
+function setSession(res, userOrId, tokenVersion) {
+  const uid = typeof userOrId === "object" && userOrId ? userOrId.id : userOrId;
+  const rawVer = typeof userOrId === "object" && userOrId ? userOrId.tokenVersion : tokenVersion;
+  const ver = Number(rawVer) > 0 ? Number(rawVer) : 1;
+  const token = sign({ uid, ver, exp: Date.now() + 14 * 24 * 60 * 60 * 1000 });
   const bits = [
     COOKIE + "=" + token,
     "Path=/",
@@ -303,7 +326,7 @@ function clearSession(res) {
 function publicUser(user) {
   if (!user) return null;
   const phone = validPhone(normalizePhone(user.phone)) ? user.phone : "";
-  const isAdmin = (user.role || "") === "admin";
+  const isAdmin = db.isShopAdmin(user);
   return {
     id: user.id,
     name: user.name,
@@ -314,8 +337,12 @@ function publicUser(user) {
     zipcode: "",
     addressBasic: "",
     addressDetail: "",
-    role: isAdmin ? "admin" : (user.role || "user"),
-    isAdmin
+    role: isAdmin ? "admin" : "user",
+    careRole: user.careRole || "user",
+    shopRole: user.shopRole || "user",
+    isSuperAdmin: Boolean(user.isSuperAdmin),
+    isAdmin,
+    marketingAgreed: Boolean(user.marketingAgreed)
   };
 }
 
@@ -331,10 +358,8 @@ async function publicUserWithShop(user) {
       base.address = [shop.zipcode, shop.address_basic, shop.address_detail].filter(Boolean).join(" ").trim();
     }
   }
-  if (base.isAdmin || (user.role || "") === "admin") {
+  if (base.isAdmin) {
     base.adminPath = "/" + ADMIN_URL_PATH;
-    base.isAdmin = true;
-    base.role = "admin";
   }
   return base;
 }
@@ -386,20 +411,25 @@ function sameName(a, b) {
   return String(a || "").replace(/\s/g, "") === String(b || "").replace(/\s/g, "");
 }
 
+function isPrivilegedUser(user) {
+  if (!user) return false;
+  return db.isShopAdmin(user) || Boolean(user.isSuperAdmin) || user.careRole === "care_admin";
+}
+
 async function upsertSocialUser(provider, profile) {
   const existing = await db.findUserBySocial(provider, profile.id);
   if (existing) return existing;
   const phone = normalizeSocialPhone(profile.phone);
   if (phone) {
     const byPhone = await db.findUserByPhone(phone);
-    if (byPhone) {
+    if (byPhone && !isPrivilegedUser(byPhone)) {
       await db.linkSocial(byPhone.id, provider, profile.id);
       return byPhone;
     }
   }
-  if (profile.email) {
+  if (profile.email && profile.emailVerified) {
     const byEmail = await db.findUserByEmail(profile.email);
-    if (byEmail) {
+    if (byEmail && !isPrivilegedUser(byEmail)) {
       await db.linkSocial(byEmail.id, provider, profile.id);
       return byEmail;
     }
@@ -432,29 +462,9 @@ async function upsertSocialUser(provider, profile) {
   return user;
 }
 
-function looksLikeAdminLogin(user, login) {
-  const keys = [login, user && user.username, user && user.email]
-    .map((value) => String(value || "").trim().toLowerCase())
-    .filter(Boolean);
-  return keys.some((key) => key === "admin" || key === "admin@example.com");
-}
-
-async function ensureAdminRole(user, login) {
+function withAdminFlag(user) {
   if (!user) return user;
-  if (user.role === "admin") {
-    user.isAdmin = true;
-    return user;
-  }
-  let herium = null;
-  try {
-    herium = await db.findHeriumAccount(login || user.username || user.email || "");
-    if (!herium && user.phone) herium = await db.findHeriumAccount(user.phone);
-  } catch (_e) {}
-  if (looksLikeAdminLogin(user, login) || db.heriumIsAdmin(herium)) {
-    await db.setUserRole(user.id, "admin");
-    user.role = "admin";
-    user.isAdmin = true;
-  }
+  user.isAdmin = db.isShopAdmin(user);
   return user;
 }
 
@@ -462,52 +472,66 @@ async function currentUser(req) {
   const header = String(req.headers.authorization || "");
   if (header.toLowerCase().startsWith("bearer ")) {
     const data = readAccessToken(header.slice(7).trim());
-    if (data && data.sub) {
-      const user = await db.findUserById(data.sub);
-      if (user && !user.withdrawnAt) return ensureAdminRole(user);
-    }
+    if (!data || !data.sub) return null;
+    const user = await db.findUserById(data.sub);
+    if (!user || user.withdrawnAt) return null;
+    const expectedVer = Number(user.tokenVersion) || 1;
+    if (Number(data.ver) !== expectedVer) return null;
+    return withAdminFlag(user);
   }
   const payload = unsign(parseCookies(req)[COOKIE]);
-  if (!payload) return null;
+  if (!payload || !payload.uid) return null;
   const user = await db.findUserById(payload.uid);
-  if (user && user.withdrawnAt) return null;
-  return user ? ensureAdminRole(user) : null;
+  if (!user || user.withdrawnAt) return null;
+  const expectedVer = Number(user.tokenVersion) || 1;
+  if (Number(payload.ver) !== expectedVer) return null;
+  return withAdminFlag(user);
 }
 
 async function requireUser(req, res, next) {
-  const user = await currentUser(req);
-  if (!user) return res.status(401).json({ error: "로그인이 필요합니다." });
-  req.user = user;
-  next();
-}
-
-const loginHits = new Map();
-function tooMany(ip) {
-  const now = Date.now();
-  const row = loginHits.get(ip) || { n: 0, t: now };
-  if (now - row.t > 30 * 60 * 1000) {
-    row.n = 0;
-    row.t = now;
+  try {
+    const user = await currentUser(req);
+    if (!user) return res.status(401).json({ error: "로그인이 필요합니다." });
+    req.user = user;
+    next();
+  } catch (err) {
+    next(err);
   }
-  row.n += 1;
-  loginHits.set(ip, row);
-  return row.n > 5;
 }
 
-app.get("/api/me", async (req, res) => {
+app.get("/api/me", asyncHandler(async (req, res) => {
   res.json({ user: await publicUserWithShop(await currentUser(req)) });
-});
+}));
 
-app.get("/api/cart", requireUser, async (req, res) => {
+app.get("/api/cart", requireUser, asyncHandler(async (req, res) => {
   res.json({ items: await db.listCartItems(req.user.id) });
-});
+}));
 
-app.put("/api/cart", requireUser, async (req, res) => {
-  const items = await db.replaceCartItems(req.user.id, req.body && req.body.items);
+app.put("/api/cart", requireUser, asyncHandler(async (req, res) => {
+  const rawItems = req.body && req.body.items;
+  if (!Array.isArray(rawItems)) {
+    return res.status(400).json({ error: "장바구니 형식이 올바르지 않습니다." });
+  }
+  if (rawItems.length > 50) {
+    return res.status(400).json({ error: "장바구니에는 최대 50개 상품까지 담을 수 있습니다." });
+  }
+  for (const item of rawItems) {
+    const id = String((item && (item.id || item.product_id)) || "").trim();
+    const rawQty = item && (item.qty !== undefined ? item.qty : item.quantity);
+    const qty = Number(rawQty);
+    if (!id || !Number.isInteger(qty) || qty < 1 || qty > 20) {
+      return res.status(400).json({ error: "장바구니 상품 또는 수량이 올바르지 않습니다." });
+    }
+    const product = await productStore.one(catalog, id);
+    if (!product || product.isActive === false) {
+      return res.status(400).json({ error: "존재하지 않거나 판매 중지된 상품입니다." });
+    }
+  }
+  const items = await db.replaceCartItems(req.user.id, rawItems);
   res.json({ items });
-});
+}));
 
-app.patch("/api/me", requireUser, async (req, res) => {
+app.patch("/api/me", requireUser, asyncHandler(async (req, res) => {
   const name = String(req.body.name || "").trim();
   const phone = normalizePhone(req.body.phone);
   const zipcode = String(req.body.zipcode || "").trim().slice(0, 10);
@@ -540,7 +564,11 @@ app.patch("/api/me", requireUser, async (req, res) => {
     }
     await db.updatePassword(req.user.id, hashPassword(password));
   }
-  await db.updateBuyerProfile(req.user.id, { name, phone, address, email });
+  const profileUpdate = { name, phone, address, email };
+  if (Object.prototype.hasOwnProperty.call(req.body || {}, "marketingAgreed") || Object.prototype.hasOwnProperty.call(req.body || {}, "marketing_agreed")) {
+    profileUpdate.marketingAgreed = isChecked(req.body.marketingAgreed !== undefined ? req.body.marketingAgreed : req.body.marketing_agreed);
+  }
+  await db.updateBuyerProfile(req.user.id, profileUpdate);
   await db.upsertShopProfile(req.user.id, {
     recipient_name: name,
     recipient_phone: phone,
@@ -548,10 +576,18 @@ app.patch("/api/me", requireUser, async (req, res) => {
     address_basic: addressBasic,
     address_detail: addressDetail
   });
-  res.json({ user: await publicUserWithShop(await db.findUserById(req.user.id)) });
-});
+  const fresh = withAdminFlag(await db.findUserById(req.user.id));
+  if (password && fresh) {
+    setSession(res, fresh);
+  }
+  res.json({ user: await publicUserWithShop(fresh) });
+}));
 
-app.post("/api/signup", guard.signupLimiter, async (req, res) => {
+function isChecked(v) {
+  return v === true || v === "true" || v === "on" || v === 1 || v === "1";
+}
+
+app.post("/api/signup", guard.signupLimiter, asyncHandler(async (req, res) => {
   if (!guard.registrationOpen()) {
     return res.status(403).json({ error: "현재 정식 오픈 준비 중입니다." });
   }
@@ -565,9 +601,15 @@ app.post("/api/signup", guard.signupLimiter, async (req, res) => {
   const addressBasic = String(req.body.address_basic || req.body.addressBasic || "").trim().slice(0, 120);
   const addressDetail = String(req.body.address_detail || req.body.addressDetail || "").trim().slice(0, 80);
   const address = joinedAddress(zipcode, addressBasic, addressDetail, req.body.address);
-  const age14 = req.body.age14 === true || req.body.age14 === "true" || req.body.age14 === "on" || req.body.age14 === 1;
-  const marketing = req.body.marketing === true || req.body.marketing === "true" || req.body.marketing === "on";
+  const age14 = isChecked(req.body.age14);
+  const termsAgree = isChecked(req.body.termsAgree) || isChecked(req.body.terms_agree);
+  const privacyAgree = isChecked(req.body.privacyAgree) || isChecked(req.body.privacy_agree);
+  const jointUseAgree = isChecked(req.body.jointUseAgree) || isChecked(req.body.joint_use_agree);
+  const marketing = isChecked(req.body.marketing);
   if (!age14) return res.status(400).json({ error: "만 14세 이상만 가입할 수 있습니다." });
+  if (!termsAgree) return res.status(400).json({ error: "이용약관에 동의해 주세요." });
+  if (!privacyAgree) return res.status(400).json({ error: "개인정보 수집·이용에 동의해 주세요." });
+  if (!jointUseAgree) return res.status(400).json({ error: "통합회원 개인정보 공동이용(제공)에 동의해 주세요." });
   if (!validEmail(email)) return res.status(400).json({ error: "이메일을 올바르게 입력해 주세요." });
   if (!validPersonName(name)) return res.status(400).json({ error: "이름은 한글 또는 영문 2자 이상으로 입력해 주세요." });
   if (!validMobile010(phone)) return res.status(400).json({ error: "연락처는 010-0000-0000 형식으로 입력해 주세요." });
@@ -589,7 +631,11 @@ app.post("/api/signup", guard.signupLimiter, async (req, res) => {
     email,
     phone,
     passwordHash: hashPassword(password),
-    role: process.env.ADMIN_PHONE && normalizePhone(process.env.ADMIN_PHONE) === phone ? "admin" : "user",
+    role: "user",
+    careRole: "user",
+    shopRole: "user",
+    isSuperAdmin: false,
+    tokenVersion: 1,
     heriumLinked: false,
     heriumRelation: "",
     heriumNote: "",
@@ -610,16 +656,15 @@ app.post("/api/signup", guard.signupLimiter, async (req, res) => {
       address_detail: addressDetail
     });
   }
-  setSession(res, user.id);
+  setSession(res, user);
   res.json({ user: await publicUserWithShop(user), token: issueAccessToken(user) });
-});
+}));
 
 async function linkHeriumLogin(login, password, sharedUser) {
   const herium = await db.findHeriumAccount(login);
   if (!herium || !herium.isActive) return null;
   if (herium.status === "suspended" || herium.status === "withdrawn") return null;
   if (!(await passwords.verifyDjangoPassword(password, herium.password))) return null;
-  const staff = db.heriumIsAdmin(herium);
   const passwordHash = hashPassword(password);
   const samePerson = (user) => {
     if (!user) return false;
@@ -628,19 +673,18 @@ async function linkHeriumLogin(login, password, sharedUser) {
     const sameEmail = herium.email && String(user.email || "").toLowerCase() === herium.email.toLowerCase();
     return samePhone || sameId || sameEmail;
   };
-  if (sharedUser && !samePerson(sharedUser) && !staff) return null;
+  if (sharedUser && !samePerson(sharedUser)) return null;
   let target = sharedUser && samePerson(sharedUser) ? sharedUser : null;
   if (!target && herium.phone) target = await db.findUserByPhone(herium.phone);
   if (!target && herium.username) target = await db.findUserByUsername(herium.username);
   if (!target && herium.email) target = await db.findUserByEmail(herium.email);
   if (target) {
-    await db.updatePassword(target.id, passwordHash);
+    await db.updatePassword(target.id, passwordHash, { bumpToken: false });
     await db.setUsername(target.id, herium.username);
     if (herium.name) await db.setGuardianName(target.id, herium.name);
-    if (staff) await db.setUserRole(target.id, "admin");
-    return ensureAdminRole(await db.findUserById(target.id), login);
+    return withAdminFlag(await db.findUserById(target.id));
   }
-  const phone = validPhone(herium.phone) ? herium.phone : (staff ? staffPlaceholderPhone(herium.username) : "");
+  const phone = validPhone(herium.phone) ? herium.phone : "";
   if (!validPhone(phone)) return null;
   const created = {
     id: "u_" + crypto.randomUUID(),
@@ -649,7 +693,11 @@ async function linkHeriumLogin(login, password, sharedUser) {
     email: herium.email || "",
     phone,
     passwordHash,
-    role: staff ? "admin" : "user",
+    role: "user",
+    careRole: "user",
+    shopRole: "user",
+    isSuperAdmin: false,
+    tokenVersion: 1,
     heriumLinked: true,
     guardianName: String(herium.name || "").slice(0, 40),
     heriumRelation: "",
@@ -658,22 +706,39 @@ async function linkHeriumLogin(login, password, sharedUser) {
   };
   try {
     await db.createUser(created);
-    return ensureAdminRole(created, login);
+    return withAdminFlag(created);
   } catch (_err) {
     const again = (herium.phone && await db.findUserByPhone(herium.phone))
       || await db.findUserByPhone(phone)
       || await db.findUserByUsername(herium.username);
     if (!again) return null;
-    await db.updatePassword(again.id, passwordHash);
+    await db.updatePassword(again.id, passwordHash, { bumpToken: false });
     await db.setUsername(again.id, herium.username);
-    if (staff) await db.setUserRole(again.id, "admin");
-    return ensureAdminRole(await db.findUserById(again.id), login);
+    return withAdminFlag(await db.findUserById(again.id));
   }
 }
 
-app.post("/api/login", guard.loginLimiter, async (req, res) => {
+function maskFoundUsername(value) {
+  const text = String(value || "").trim();
+  if (!text) return "";
+  if (text.includes("@")) {
+    const parts = text.split("@");
+    const local = parts[0];
+    const head = local.slice(0, Math.min(2, local.length));
+    return head + "*".repeat(Math.max(2, local.length - head.length)) + "@" + parts[1];
+  }
+  if (text.length <= 2) return text[0] + "*";
+  return text.slice(0, 2) + "*".repeat(Math.max(2, text.length - 2));
+}
+
+function maskFoundPhone(value) {
+  const digits = String(value || "").replace(/\D/g, "");
+  if (digits.length < 7) return "***";
+  return digits.slice(0, 3) + "-****-" + digits.slice(-4);
+}
+
+app.post("/api/login", guard.loginLimiter, asyncHandler(async (req, res) => {
   const ip = req.ip || req.socket.remoteAddress || "unknown";
-  if (tooMany(ip)) return res.status(429).json({ error: "잠시 후 다시 시도해 주세요." });
   const login = String(req.body.login || req.body.username || req.body.phone || "").trim();
   const password = String(req.body.password || "");
   const user = await db.findUserByLogin(login);
@@ -684,16 +749,16 @@ app.post("/api/login", guard.loginLimiter, async (req, res) => {
   }
   const locked = user ? db.lockMessage(user) : "";
   if (user && user.withdrawnAt) return res.status(403).json({ error: "탈퇴 처리된 계정입니다." });
-  if (user && !locked && await passwords.verifyAnyPassword(password, user.passwordHash)) {
-    if (passwords.needsRehash(user.passwordHash)) await db.updatePassword(user.id, hashPassword(password));
+  if (locked) return res.status(423).json({ error: locked });
+  if (user && await passwords.verifyAnyPassword(password, user.passwordHash)) {
+    if (passwords.needsRehash(user.passwordHash)) await db.updatePassword(user.id, hashPassword(password), { bumpToken: false });
     await db.clearLoginFailure(user.id);
-    await ensureAdminRole(user, login);
-    setSession(res, user.id);
+    withAdminFlag(user);
+    setSession(res, user);
     return res.json({ user: await publicUserWithShop(user), token: issueAccessToken(user) });
   }
   const linked = await linkHeriumLogin(login, password, user);
   if (!linked) {
-    if (locked) return res.status(423).json({ error: locked });
     if (user) {
       const state = await db.noteLoginFailure(user.id, user.loginFailures);
       if (state.locked) return res.status(423).json({ error: db.lockMessage({ loginLockedUntil: state.until }) });
@@ -702,11 +767,15 @@ app.post("/api/login", guard.loginLimiter, async (req, res) => {
     return res.status(401).json({ error: "아이디 또는 비밀번호가 올바르지 않습니다." });
   }
   await db.clearLoginFailure(linked.id);
-  setSession(res, linked.id);
+  setSession(res, linked);
   res.json({ user: await publicUserWithShop(linked), token: issueAccessToken(linked) });
-});
+}));
 
-app.post("/api/find-id", async (req, res) => {
+app.post("/api/find-id", asyncHandler(async (req, res) => {
+  const ip = req.ip || req.socket.remoteAddress || "unknown";
+  if (guard.tooMany("find-id", ip, 8, 10 * 60 * 1000)) {
+    return res.status(429).json({ error: "요청이 너무 많습니다. 10분 뒤에 다시 시도해 주세요." });
+  }
   const name = String(req.body.name || "").trim();
   const phone = normalizePhone(req.body.phone);
   if (name.length < 2 || !validPhone(phone)) {
@@ -714,31 +783,20 @@ app.post("/api/find-id", async (req, res) => {
   }
   const user = await db.findUserByPhone(phone);
   if (user && sameName(user.name, name)) {
-    return res.json({ username: user.username || "", phone: user.phone });
+    return res.json({ username: maskFoundUsername(user.username || user.email || ""), phone: maskFoundPhone(user.phone) });
   }
   const herium = await db.findHeriumByNamePhone(name, phone);
   if (!herium || herium.status === "suspended" || herium.status === "withdrawn" || !herium.isActive) {
     return res.status(404).json({ error: "일치하는 회원 정보가 없습니다." });
   }
-  res.json({ username: herium.username || "", phone: herium.phone });
-});
+  res.json({ username: maskFoundUsername(herium.username || ""), phone: maskFoundPhone(herium.phone) });
+}));
 
-const resetHits = new Map();
-function resetTooMany(ip) {
-  const now = Date.now();
-  const row = resetHits.get(ip) || { n: 0, t: now };
-  if (now - row.t > 10 * 60 * 1000) {
-    row.n = 0;
-    row.t = now;
-  }
-  row.n += 1;
-  resetHits.set(ip, row);
-  return row.n > 8;
-}
-
-app.post("/api/forgot-password", async (req, res) => {
+app.post("/api/forgot-password", asyncHandler(async (req, res) => {
   const ip = req.ip || req.socket.remoteAddress || "unknown";
-  if (resetTooMany(ip)) return res.status(429).json({ error: "요청이 너무 많습니다. 10분 뒤에 다시 시도해 주세요." });
+  if (guard.tooMany("forgot-pw", ip, 8, 10 * 60 * 1000)) {
+    return res.status(429).json({ error: "요청이 너무 많습니다. 10분 뒤에 다시 시도해 주세요." });
+  }
   const email = String(req.body.email || "").trim();
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
     return res.status(400).json({ error: "이메일 형식을 확인해 주세요." });
@@ -758,9 +816,9 @@ app.post("/api/forgot-password", async (req, res) => {
     }
   }
   res.json(generic);
-});
+}));
 
-app.post("/api/password-help", async (req, res) => {
+app.post("/api/password-help", asyncHandler(async (req, res) => {
   const ip = req.ip || req.socket.remoteAddress || "unknown";
   if (guard.tooMany("password-help", ip, 8, 10 * 60 * 1000)) {
     return res.status(429).json({ error: "요청이 너무 많습니다. 10분 뒤에 다시 시도해 주세요." });
@@ -782,10 +840,10 @@ app.post("/api/password-help", async (req, res) => {
     return res.status(503).json({ error: "지금은 요청을 저장할 수 없습니다. 054-334-9986으로 전화해 주세요." });
   }
   res.json(sent);
-});
+}));
 
-app.get("/api/password-help", requireUser, async (req, res) => {
-  if (req.user.role !== "admin") return res.status(403).json({ error: "관리자만 볼 수 있습니다." });
+app.get("/api/password-help", requireUser, asyncHandler(async (req, res) => {
+  if (!db.isShopAdmin(req.user)) return res.status(403).json({ error: "관리자만 볼 수 있습니다." });
   const items = await db.listPasswordHelp();
   await db.writeAudit(req.user.id, "view_password_help", "open", req.ip || "");
   res.json({
@@ -797,10 +855,10 @@ app.get("/api/password-help", requireUser, async (req, res) => {
       createdAt: item.createdAt
     }))
   });
-});
+}));
 
-app.post("/api/password-help/:id/reset", requireUser, async (req, res) => {
-  if (req.user.role !== "admin") return res.status(403).json({ error: "관리자만 변경할 수 있습니다." });
+app.post("/api/password-help/:id/reset", requireUser, asyncHandler(async (req, res) => {
+  if (!db.isShopAdmin(req.user)) return res.status(403).json({ error: "관리자만 변경할 수 있습니다." });
   const password = String(req.body.password || "");
   const confirm = String(req.body.confirm || "");
   if (password !== confirm) return res.status(400).json({ error: "비밀번호 확인이 일치하지 않습니다." });
@@ -813,9 +871,9 @@ app.post("/api/password-help/:id/reset", requireUser, async (req, res) => {
   await db.closePasswordHelp(item.id);
   await db.writeAudit(req.user.id, "password_help_reset", item.id, req.ip || "");
   res.json({ ok: true });
-});
+}));
 
-app.post("/api/reset-password", async (req, res) => {
+app.post("/api/reset-password", asyncHandler(async (req, res) => {
   const token = String(req.body.token || "");
   const password = String(req.body.password || "");
   if (!token) return res.status(400).json({ error: "재설정 링크가 올바르지 않습니다." });
@@ -828,7 +886,7 @@ app.post("/api/reset-password", async (req, res) => {
   await db.updatePassword(userId, hashPassword(password));
   await db.clearLoginFailure(userId);
   res.json({ ok: true });
-});
+}));
 
 app.get("/api/public-config", (_req, res) => {
   res.json({
@@ -858,7 +916,7 @@ app.get("/api/auth/:provider", (req, res) => {
   res.redirect(oauth.authorizeUrl(SITE, provider, state));
 });
 
-app.get("/api/auth/:provider/callback", async (req, res) => {
+app.get("/api/auth/:provider/callback", asyncHandler(async (req, res) => {
   const provider = String(req.params.provider || "");
   const fail = (msg) => res.redirect("/login.html?error=" + encodeURIComponent(msg));
   if (["kakao", "naver", "google"].indexOf(provider) < 0) return fail("지원하지 않는 로그인입니다.");
@@ -873,17 +931,21 @@ app.get("/api/auth/:provider/callback", async (req, res) => {
     if (!profile.id) return fail("소셜 계정 정보를 읽지 못했습니다.");
     const user = await upsertSocialUser(provider, profile);
     if (!user) return fail("현재 정식 오픈 준비 중입니다.");
-    setSession(res, user.id);
+    setSession(res, user);
     res.redirect(safeNext(payload.next));
   } catch (err) {
     fail(err.message || "소셜 로그인에 실패했습니다.");
   }
-});
+}));
 
-app.post("/api/logout", (_req, res) => {
+app.post("/api/logout", asyncHandler(async (req, res) => {
+  try {
+    const user = await currentUser(req);
+    if (user) await db.bumpTokenVersion(user.id);
+  } catch (_e) {}
   clearSession(res);
   res.json({ ok: true });
-});
+}));
 
 function unitPrice(product) {
   if (product.salePrice) return product.salePrice;
@@ -891,12 +953,46 @@ function unitPrice(product) {
 }
 
 async function buildItems(rawItems) {
+  if (!Array.isArray(rawItems)) return { items: [], total: 0 };
+  const merged = new Map();
+  for (const row of rawItems) {
+    const id = String((row && row.id) || "").trim();
+    if (!id) {
+      const err = new Error("주문할 상품을 확인해 주세요.");
+      err.status = 400;
+      throw err;
+    }
+    const rawQty = row && (row.qty !== undefined ? row.qty : row.quantity);
+    const qty = Number(rawQty);
+    if (!Number.isInteger(qty) || qty < 1 || qty > 20) {
+      const err = new Error("수량은 1~20 사이의 정수여야 합니다.");
+      err.status = 400;
+      throw err;
+    }
+    const prev = merged.get(id);
+    if (prev) {
+      const nextQty = prev.qty + qty;
+      if (nextQty > 20) {
+        const err = new Error("같은 상품은 최대 20개까지 주문할 수 있습니다.");
+        err.status = 400;
+        throw err;
+      }
+      prev.qty = nextQty;
+      if (!prev.option_text && row.option_text) prev.option_text = String(row.option_text);
+    } else {
+      merged.set(id, { id, qty, option_text: String((row && row.option_text) || "") });
+    }
+  }
   const items = [];
   let total = 0;
-  for (const row of rawItems || []) {
+  for (const row of merged.values()) {
     const product = await productStore.one(catalog, row.id);
-    const qty = Math.max(1, Math.min(20, Number(row.qty) || 1));
-    if (!product || product.isActive === false) continue;
+    if (!product || product.isActive === false) {
+      const err = new Error("주문할 상품을 확인해 주세요.");
+      err.status = 400;
+      throw err;
+    }
+    const qty = row.qty;
     if (Number(product.stock) === 0) {
       const err = new Error(product.name + "은(는) 품절입니다.");
       err.status = 409;
@@ -935,7 +1031,7 @@ payments.attach(app, {
 });
 orderUrls.attach(app, { buildItems, currentUser, root: ROOT, requireUser });
 
-app.post("/api/orders", async (req, res) => {
+app.post("/api/orders", asyncHandler(async (req, res) => {
   const ip = req.ip || req.socket.remoteAddress || "unknown";
   if (guard.tooMany("orders", ip, 8, 10 * 60 * 1000)) {
     return res.status(429).json({ error: "잠시 후 다시 신청해 주세요." });
@@ -991,25 +1087,30 @@ app.post("/api/orders", async (req, res) => {
     });
   }
   res.json({ order: { id: order.id, number: order.number, status: order.status } });
-});
+}));
 
-app.get("/api/orders", requireUser, async (req, res) => {
+app.get("/api/orders", requireUser, asyncHandler(async (req, res) => {
+  const shopAdmin = db.isShopAdmin(req.user);
+  const limit = req.query.limit != null ? Number(req.query.limit) : null;
+  const offset = req.query.offset != null ? Number(req.query.offset) : 0;
   const list = await db.listOrders({
-    all: req.user.role === "admin",
-    userId: req.user.id
+    all: shopAdmin,
+    userId: req.user.id,
+    limit,
+    offset
   });
-  const mask = req.user.role !== "admin";
+  const mask = !shopAdmin;
   if (!mask) {
     await db.writeAudit(req.user.id, "view_orders", "all", req.ip || "");
   }
   res.json({
     orders: list.map((o) => payments.publicOrder(o, mask)),
-    carriers: req.user.role === "admin" || req.user.isAdmin ? CARRIERS : []
+    carriers: shopAdmin ? CARRIERS : []
   });
-});
+}));
 
-app.patch("/api/orders/:id", requireUser, async (req, res) => {
-  if (req.user.role !== "admin") return res.status(403).json({ error: "관리자만 변경할 수 있습니다." });
+app.patch("/api/orders/:id", requireUser, asyncHandler(async (req, res) => {
+  if (!db.isShopAdmin(req.user)) return res.status(403).json({ error: "관리자만 변경할 수 있습니다." });
   const allowed = ["READY", "PENDING", "PAID", "PREPARING", "SHIPPING", "SHIPPED", "DELIVERED", "CANCEL_REQUESTED", "CANCELLED", "CANCELED"];
   const status = String(req.body.status || "");
   if (allowed.indexOf(status) < 0) return res.status(400).json({ error: "상태 값이 올바르지 않습니다." });
@@ -1046,39 +1147,43 @@ app.patch("/api/orders/:id", requireUser, async (req, res) => {
   const saved = await db.updateOrderStatus(order.id, status, { tracking_number: tracking });
   await db.writeAudit(req.user.id, "order_status", order.number + ":" + status, req.ip || "");
   res.json({ ok: true, status: saved.status, tracking_number: tracking || "" });
-});
+}));
 
-app.post("/api/me/withdraw", requireUser, async (req, res) => {
+app.post("/api/me/withdraw", requireUser, asyncHandler(async (req, res) => {
   const nextHash = hashPassword(crypto.randomBytes(24).toString("hex"));
   await db.withdrawUser(Object.assign({}, req.user, { passwordHash: nextHash }));
   clearSession(res);
   res.json({ ok: true, message: "탈퇴가 완료되었습니다. 주문·결제 기록은 관계 법령에 따라 보관됩니다." });
-});
+}));
 
-app.get("/api/products/search", async (req, res) => {
+app.get("/api/products/search", asyncHandler(async (req, res) => {
   const q = String(req.query.q || "");
   res.json({ q, products: await productStore.search(catalog, q) });
-});
+}));
 
-app.get("/api/products", async (_req, res) => {
+app.get("/api/products", asyncHandler(async (_req, res) => {
   res.json({ products: await productStore.all(catalog) });
-});
+}));
 
-app.get("/api/products/:id", async (req, res) => {
+app.get("/api/products/:id", asyncHandler(async (req, res) => {
   const product = await productStore.one(catalog, req.params.id);
   if (!product) return res.status(404).json({ error: "상품을 찾을 수 없습니다." });
   const stats = await db.productSocialStats(req.params.id);
   res.json({ product: Object.assign({}, product, stats) });
-});
+}));
 
 async function requireAdmin(req, res, next) {
-  const user = await currentUser(req);
-  if (!user) return res.status(401).json({ error: "로그인이 필요합니다." });
-  if (user.role !== "admin" && !user.isAdmin) {
-    return res.status(403).json({ error: "관리자만 사용할 수 있습니다." });
+  try {
+    const user = await currentUser(req);
+    if (!user) return res.status(401).json({ error: "로그인이 필요합니다." });
+    if (!db.isShopAdmin(user)) {
+      return res.status(403).json({ error: "쇼핑몰 관리자만 사용할 수 있습니다." });
+    }
+    req.user = user;
+    next();
+  } catch (err) {
+    next(err);
   }
-  req.user = user;
-  next();
 }
 
 app.post("/api/admin/upload", requireAdmin, (req, res) => {
@@ -1095,52 +1200,64 @@ app.post("/api/admin/upload", requireAdmin, (req, res) => {
   });
 });
 
-app.post("/api/admin/products", requireAdmin, async (req, res) => {
+app.post("/api/admin/products", requireAdmin, asyncHandler(async (req, res) => {
   if (!String(req.body.name || "").trim() || !Number(req.body.price)) {
     return res.status(400).json({ error: "상품명과 가격을 입력해 주세요." });
   }
   const saved = await productStore.save(req.body);
   res.json({ product: saved });
-});
+}));
 
-app.patch("/api/admin/products/:id", requireAdmin, async (req, res) => {
+app.patch("/api/admin/products/:id", requireAdmin, asyncHandler(async (req, res) => {
   req.body.id = req.params.id;
   const saved = await productStore.save(req.body);
   res.json({ product: saved });
-});
+}));
 
-app.get("/api/products/:id/reviews", async (req, res) => {
+app.get("/api/products/:id/reviews", asyncHandler(async (req, res) => {
   const stats = await db.productSocialStats(req.params.id);
   res.json({
     reviews: await db.listProductReviews(req.params.id),
     average: stats.ratingAvg,
     count: stats.reviewCount
   });
-});
+}));
 
-app.post("/api/products/:id/reviews", requireUser, async (req, res) => {
+app.post("/api/products/:id/reviews", requireUser, asyncHandler(async (req, res) => {
   const bought = await db.userPurchasedProduct(req.user.id, req.params.id);
   if (!bought) return res.status(403).json({ error: "결제 완료된 상품만 후기를 작성할 수 있습니다." });
-  const content = String((req.body && req.body.content) || "").trim();
+  let content = "";
+  let optionText = "";
+  try {
+    content = cleanText((req.body && req.body.content) || "", 2000);
+    optionText = cleanText((req.body && (req.body.option_text || req.body.optionText)) || "", 80);
+  } catch (err) {
+    return res.status(400).json({ error: err.message || "후기 내용을 확인해 주세요." });
+  }
   if (content.length < 5) return res.status(400).json({ error: "후기를 5자 이상 입력해 주세요." });
   await db.createProductReview({
     productId: req.params.id,
     userId: req.user.id,
     authorName: req.user.name || req.user.username || "",
     rating: req.body.rating,
-    optionText: req.body.option_text || req.body.optionText || "",
+    optionText,
     content
   });
   res.json({ ok: true });
-});
+}));
 
-app.get("/api/products/:id/inquiries", async (req, res) => {
+app.get("/api/products/:id/inquiries", asyncHandler(async (req, res) => {
   const viewer = await currentUser(req);
   res.json({ inquiries: await db.listProductInquiries(req.params.id, viewer) });
-});
+}));
 
-app.post("/api/products/:id/inquiries", requireUser, async (req, res) => {
-  const content = String((req.body && req.body.content) || "").trim();
+app.post("/api/products/:id/inquiries", requireUser, asyncHandler(async (req, res) => {
+  let content = "";
+  try {
+    content = cleanText((req.body && req.body.content) || "", 2000);
+  } catch (err) {
+    return res.status(400).json({ error: err.message || "문의 내용을 확인해 주세요." });
+  }
   if (content.length < 5) return res.status(400).json({ error: "문의 내용을 5자 이상 입력해 주세요." });
   await db.createProductInquiry({
     productId: req.params.id,
@@ -1150,38 +1267,47 @@ app.post("/api/products/:id/inquiries", requireUser, async (req, res) => {
     isSecret: Boolean(req.body && (req.body.is_secret || req.body.isSecret))
   });
   res.json({ ok: true });
-});
+}));
 
-app.post("/api/admin/inquiries/:id/answer", requireAdmin, async (req, res) => {
+app.post("/api/admin/inquiries/:id/answer", requireAdmin, asyncHandler(async (req, res) => {
   const saved = await db.answerProductInquiry(req.params.id, req.body && req.body.answer);
   if (!saved) return res.status(400).json({ error: "답변 내용을 입력해 주세요." });
   res.json({ ok: true });
-});
+}));
 
 adminRoutes.attach(app, { requireAdmin });
 
-app.get("/api/admin/products", requireAdmin, async (_req, res) => {
+app.get("/api/admin/products", requireAdmin, asyncHandler(async (_req, res) => {
   const products = await productStore.all(catalog);
   res.json({
     products,
     lowStock: products.filter((p) => Number(p.stock) <= 10)
   });
-});
+}));
 
-app.get("/api/company", async (_req, res) => {
+app.get("/api/company", asyncHandler(async (_req, res) => {
+  const saved = await db.companyContent();
+  const envFallback = {};
+  if (process.env.SHOP_MEDICAL_SALES_NO) envFallback.shop_medical_sales_no = process.env.SHOP_MEDICAL_SALES_NO;
+  if (process.env.SHOP_HOSTING_PROVIDER) envFallback.shop_hosting_provider = process.env.SHOP_HOSTING_PROVIDER;
+  res.json({ company: Object.assign(envFallback, saved) });
+}));
+
+app.get("/api/admin/company", requireAdmin, asyncHandler(async (_req, res) => {
   res.json({ company: await db.companyContent() });
-});
+}));
 
-app.get("/api/admin/company", requireAdmin, async (_req, res) => {
-  res.json({ company: await db.companyContent() });
-});
-
-app.post("/api/admin/company", requireAdmin, async (req, res) => {
-  await db.setCompanyContent(req.body || {});
+app.post("/api/admin/company", requireAdmin, asyncHandler(async (req, res) => {
+  const raw = req.body || {};
+  const cleaned = {};
+  for (const key of Object.keys(raw)) {
+    cleaned[key] = cleanText(raw[key], 300);
+  }
+  await db.setCompanyContent(cleaned);
   res.json({ ok: true });
-});
+}));
 
-app.get("/api/admin/members", requireAdmin, async (_req, res) => {
+app.get("/api/admin/members", requireAdmin, asyncHandler(async (_req, res) => {
   const orders = await db.listOrders({ all: true });
   const users = {};
   orders.forEach((o) => {
@@ -1189,7 +1315,7 @@ app.get("/api/admin/members", requireAdmin, async (_req, res) => {
     users[o.userId] = (users[o.userId] || 0) + (Number(o.total) || 0);
   });
   res.json({ totals: users });
-});
+}));
 
 app.use((err, req, res, next) => {
   if (!err) return next();
@@ -1234,10 +1360,19 @@ process.on("unhandledRejection", (reason) => {
 });
 
 if (require.main === module) {
-  app.listen(PORT, "0.0.0.0", () => {
+  const server = app.listen(PORT, "0.0.0.0", () => {
     console.log("현대 의료기 서버 0.0.0.0:" + PORT);
   });
   startDatabase();
+  const shutdown = (sig) => {
+    console.log("종료 신호 수신:", sig);
+    server.close(() => process.exit(0));
+    setTimeout(() => process.exit(1), 10000).unref();
+  };
+  process.on("SIGTERM", () => shutdown("SIGTERM"));
+  process.on("SIGINT", () => shutdown("SIGINT"));
 }
 
+app.validateRequiredSecrets = validateRequiredSecrets;
+app.asyncHandler = asyncHandler;
 module.exports = app;

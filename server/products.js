@@ -1,5 +1,6 @@
 const crypto = require("crypto");
 const db = require("./db");
+const { cleanText } = require("./pii");
 
 const HYGIENE_CATS = { supply: true, pant: true };
 
@@ -93,19 +94,38 @@ async function seed(catalog) {
 
 async function save(body) {
   const id = String(body.id || "p_" + crypto.randomUUID());
+  const name = cleanText(body.name || "", 120);
+  if (!name) {
+    const err = new Error("상품명을 입력해 주세요.");
+    err.status = 400;
+    throw err;
+  }
+  const price = Math.round(Number(body.price));
+  if (!Number.isFinite(price) || price <= 0) {
+    const err = new Error("가격은 1원 이상의 숫자여야 합니다.");
+    err.status = 400;
+    throw err;
+  }
+  const rawSale = body.sale_price == null || body.sale_price === "" ? null : Math.round(Number(body.sale_price));
+  if (rawSale !== null && (!Number.isFinite(rawSale) || rawSale <= 0 || rawSale > price)) {
+    const err = new Error("할인가는 1원 이상이며 정가 이하여야 합니다.");
+    err.status = 400;
+    throw err;
+  }
+  const stock = Math.max(0, Math.round(Number(body.stock) || 0));
   const images = parseImageInput(body);
   const thumbnail = String(body.thumbnail_url || body.image_url || images[0] || "").trim();
   if (thumbnail && images.indexOf(thumbnail) < 0) images.unshift(thumbnail);
   return db.upsertProduct({
     id,
-    name: String(body.name || "").trim(),
-    price: Number(body.price) || 0,
-    salePrice: body.sale_price == null || body.sale_price === "" ? null : Number(body.sale_price),
-    stock: Math.max(0, Number(body.stock) || 0),
-    category: String(body.category || ""),
+    name,
+    price,
+    salePrice: rawSale,
+    stock,
+    category: cleanText(body.category || "", 60),
     thumbnail,
     images,
-    description: String(body.description || ""),
+    description: cleanText(body.description || "", 4000),
     isHygiene: Boolean(body.is_hygiene_product),
     isActive: body.is_active !== false && body.is_active !== 0 && body.is_active !== "0"
   });

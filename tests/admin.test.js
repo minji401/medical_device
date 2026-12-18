@@ -10,7 +10,10 @@ async function tokenFor(server, email, phone, role) {
       phone,
       password: "GoodPass1!",
       passwordConfirm: "GoodPass1!",
-      age14: true
+      age14: true,
+      termsAgree: true,
+      privacyAgree: true,
+      jointUseAgree: true
     }
   });
   assert.equal(created.status, 200, JSON.stringify(created.data));

@@ -1776,3 +1776,28 @@ button:focus-visible, a.btn:focus-visible, input:focus-visible, select:focus-vis
 }
 .orders-count { margin: 0 0 12px; }
 #order-more-wrap { margin-top: 14px; }
+
+/* 스켈레톤 로딩 UI */
+.skeleton-card {
+  background: #fff;
+  border: 1px solid #e6e8ec;
+  border-radius: 14px;
+  padding: 20px;
+  margin-bottom: 14px;
+}
+.skeleton-line {
+  height: 14px;
+  border-radius: 8px;
+  margin-bottom: 10px;
+  background: linear-gradient(90deg, #f0f2f5 25%, #e4e8ee 50%, #f0f2f5 75%);
+  background-size: 200% 100%;
+  animation: hm-shimmer 1.4s ease-in-out infinite;
+}
+.skeleton-line:last-child { margin-bottom: 0; }
+.skeleton-line.w-40 { width: 40%; }
+.skeleton-line.w-60 { width: 60%; }
+.skeleton-line.w-85 { width: 85%; }
+@keyframes hm-shimmer {
+  0% { background-position: 200% 0; }
+  100% { background-position: -200% 0; }
+}

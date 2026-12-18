@@ -188,7 +188,7 @@ function headerHTML(page) {
         <span><strong>현대 의료기</strong><span class="en">HYUNDAI MEDICAL</span><span class="ko">복지용구 · 일반의료기 · 장애인 용품</span></span>
       </a>
       <form class="search" action="shop.html" data-search>
-        <input name="q" placeholder="혈압계, 전동침대, 보청기 검색" value="${getParam("q") || ""}" />
+        <input name="q" placeholder="혈압계, 전동침대, 보청기 검색" value="${esc(getParam("q") || "")}" />
         <button type="submit">검색</button>
       </form>
       <div class="header-actions">
@@ -212,10 +212,10 @@ function footerHTML() {
   <footer class="site-footer">
     <div class="footer-inner wrap">
       <div class="business-info">
-        <p><strong>상호명:</strong> <span data-company="shop_company_name">[상호명]</span> | <strong>대표자:</strong> <span data-company="shop_owner">[대표자 성명]</span> | <strong>개인정보보호책임자:</strong> <span data-company="shop_privacy_officer">[책임자 성명]</span></p>
-        <p><strong>사업자등록번호:</strong> <span data-company="shop_biz_no">[000-00-00000]</span> | <strong>통신판매업신고:</strong> <span data-company="shop_online_sales_no">[제 0000-0000호]</span></p>
-        <p><strong>사업장 주소:</strong> <span data-company="shop_address">[사업장 주소 입력]</span> | <strong>고객센터:</strong> <span data-company="shop_phone">[전화번호]</span> (평일 09:00~18:00)</p>
-        <p><strong>이메일:</strong> <span data-company="shop_email">[고객센터 이메일]</span></p>
+        <p><strong>상호명:</strong> <span data-company="shop_company_name">관리자 설정 필요</span> | <strong>대표자:</strong> <span data-company="shop_owner">관리자 설정 필요</span> | <strong>개인정보보호책임자:</strong> <span data-company="shop_privacy_officer">관리자 설정 필요</span></p>
+        <p><strong>사업자등록번호:</strong> <span data-company="shop_biz_no">관리자 설정 필요</span> | <strong>통신판매업신고:</strong> <span data-company="shop_online_sales_no">관리자 설정 필요</span> | <strong>의료기기판매업신고:</strong> <span data-company="shop_medical_sales_no">관리자 설정 필요</span></p>
+        <p><strong>사업장 주소:</strong> <span data-company="shop_address">관리자 설정 필요</span> | <strong>고객센터:</strong> <span data-company="shop_phone">054-334-9986</span> (평일 09:00~18:00)</p>
+        <p><strong>이메일:</strong> <span data-company="shop_email">관리자 설정 필요</span> | <strong>호스팅 제공자:</strong> <span data-company="shop_hosting_provider">관리자 설정 필요</span></p>
       </div>
       <div class="footer-links">
         <a href="/terms/">이용약관</a> |
@@ -360,19 +360,53 @@ function bindPostcode(btn, form) {
   };
 }
 
+function debounce(fn, delay) {
+  let timer = null;
+  return function (...args) {
+    clearTimeout(timer);
+    timer = setTimeout(() => fn.apply(this, args), delay);
+  };
+}
+
+function skeletonCardsHTML(count) {
+  const n = count || 3;
+  let out = "";
+  for (let i = 0; i < n; i += 1) {
+    out += `<div class="skeleton-card" aria-hidden="true"><div class="skeleton-line w-40"></div><div class="skeleton-line w-85"></div><div class="skeleton-line w-60"></div></div>`;
+  }
+  return out;
+}
+
 async function api(path, opts) {
   const headers = { "Content-Type": "application/json", "X-Requested-With": "fetch" };
+  const controller = typeof AbortController !== "undefined" ? new AbortController() : null;
+  const timeoutId = controller ? setTimeout(() => controller.abort(), 15000) : null;
   try {
-    const token = localStorage.getItem("sso_access_token");
-    if (token) headers.Authorization = "Bearer " + token;
-  } catch (_e) {}
-  const res = await fetch(path, Object.assign({
-    credentials: "include",
-    headers
-  }, opts || {}));
-  const data = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error(data.error || "요청에 실패했습니다.");
-  return data;
+    const res = await fetch(path, Object.assign({
+      credentials: "include",
+      headers,
+      signal: controller ? controller.signal : undefined
+    }, opts || {}));
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || "요청에 실패했습니다.");
+    return data;
+  } catch (err) {
+    if (err && err.name === "AbortError") {
+      throw new Error("응답 시간이 초과되었습니다. 잠시 후 다시 시도해 주세요.");
+    }
+    throw err;
+  } finally {
+    if (timeoutId) clearTimeout(timeoutId);
+  }
+}
+
+if (typeof window !== "undefined") {
+  window.addEventListener("unhandledrejection", (event) => {
+    const msg = event && event.reason && event.reason.message;
+    if (msg && typeof toast === "function") {
+      toast(msg);
+    }
+  });
 }
 
 async function apiMe() {
@@ -460,6 +494,14 @@ function esc(s) {
   }[c]));
 }
 
+function safeUrl(u) {
+  const v = String(u || "").trim();
+  if (!v) return "";
+  if (v.startsWith("/") && !v.startsWith("//")) return v;
+  if (/^https?:\/\//i.test(v)) return v;
+  return "";
+}
+
 function refreshAuth() {
   return apiMe().then((user) => {
     window.currentUser = user;
@@ -521,7 +563,7 @@ function priceHTML(p) {
 function productImages(p) {
   const out = [];
   function push(url) {
-    const value = String(url || "").trim();
+    const value = safeUrl(url);
     if (value && out.indexOf(value) < 0) out.push(value);
   }
   if (p && Array.isArray(p.images)) p.images.forEach(push);
@@ -533,7 +575,7 @@ function thumbHTML(p, className) {
   const cls = className || "thumb";
   const images = productImages(p);
   const fallback = ICONS[(p && p.category) || "bed"] || ICONS.bed;
-  if (images[0]) return `<div class="${cls}"><img src="${esc(images[0])}" alt="${esc((p && p.name) || "")}"></div>`;
+  if (images[0]) return `<div class="${cls}"><img src="${esc(images[0])}" alt="${esc((p && p.name) || "")}" loading="lazy" decoding="async"></div>`;
   return `<div class="${cls}">${fallback}</div>`;
 }
 
@@ -544,10 +586,10 @@ function galleryHTML(p) {
     return `<div class="gallery">${fallback}</div>`;
   }
   const thumbs = images.map((url, i) =>
-    `<button type="button" class="gallery-thumb ${i === 0 ? "is-active" : ""}" data-gallery-src="${esc(url)}"><img src="${esc(url)}" alt=""></button>`
+    `<button type="button" class="gallery-thumb ${i === 0 ? "is-active" : ""}" data-gallery-src="${esc(url)}"><img src="${esc(url)}" alt="" loading="lazy" decoding="async"></button>`
   ).join("");
   return `<div class="gallery has-photo">
-    <div class="gallery-main"><img id="gallery-main-img" src="${esc(images[0])}" alt="${esc(p.name)}"></div>
+    <div class="gallery-main"><img id="gallery-main-img" src="${esc(images[0])}" alt="${esc(p.name)}" decoding="async"></div>
     ${images.length > 1 ? `<div class="gallery-thumbs">${thumbs}</div>` : ""}
   </div>`;
 }
@@ -656,19 +698,19 @@ function productCard(p) {
     ? `<img src="${esc(images[0])}" alt="${esc(p.name)}">`
     : (ICONS[p.category] || ICONS.bed);
   return `<article class="card">
-    <a href="product.html#id=${p.id}">
+    <a href="product.html#id=${encodeURIComponent(p.id)}">
       <div class="thumb">
-        <div class="badges">${(p.badges || []).map((b) => `<span class="badge ${b}">${badgeLabel(b)}</span>`).join("")}</div>
+        <div class="badges">${(p.badges || []).map((b) => `<span class="badge ${esc(b)}">${esc(badgeLabel(b))}</span>`).join("")}</div>
         ${visual}
       </div>
     </a>
     <div class="card-body">
-      <div class="card-cat">${groupName(g)} · ${categoryName(p.category)} · ${p.mode === "rent" ? "대여" : p.mode === "both" ? "구매/대여" : "구매"}</div>
-      <h3><a href="product.html#id=${p.id}">${p.name}</a></h3>
+      <div class="card-cat">${esc(groupName(g))} · ${esc(categoryName(p.category))} · ${p.mode === "rent" ? "대여" : p.mode === "both" ? "구매/대여" : "구매"}</div>
+      <h3><a href="product.html#id=${encodeURIComponent(p.id)}">${esc(p.name)}</a></h3>
       <div class="price-row">${priceHTML(p)}</div>
       <div class="card-actions">
-        <button class="btn btn-outline" data-add="${p.id}">담기</button>
-        <a class="btn btn-teal" href="product.html#id=${p.id}">자세히</a>
+        <button class="btn btn-outline" data-add="${esc(p.id)}">담기</button>
+        <a class="btn btn-teal" href="product.html#id=${encodeURIComponent(p.id)}">자세히</a>
       </div>
     </div>
   </article>`;
@@ -1079,15 +1121,15 @@ function initProduct() {
           <small>비급여 일반 구매 상품입니다. 장기요양 한도와 별개입니다.</small>`;
   const specRows = Object.entries(p.specs || {}).map(([k, v]) => `<tr><th>${esc(k)}</th><td>${esc(v)}</td></tr>`).join("");
   box.innerHTML = `
-    <div class="crumbs"><a href="index.html">홈</a> · <a href="shop.html#group=${g}">${groupName(g)}</a> · ${categoryName(p.category)}</div>
+    <div class="crumbs"><a href="index.html">홈</a> · <a href="shop.html#group=${encodeURIComponent(g)}">${esc(groupName(g))}</a> · ${esc(categoryName(p.category))}</div>
     <div class="product-layout">
       ${galleryHTML(p)}
       <div class="buybox">
-        <div class="meta" id="product-meta">${groupName(g)} · ${p.mode === "rent" ? "대여상품" : "구매상품"}</div>
-        <h1>${p.name}</h1>
-        <p>${p.desc}</p>
+        <div class="meta" id="product-meta">${esc(groupName(g))} · ${p.mode === "rent" ? "대여상품" : "구매상품"}</div>
+        <h1>${esc(p.name)}</h1>
+        <p>${esc(p.desc)}</p>
         <div class="price-box">${priceBox}</div>
-        <ul class="spec">${Object.entries(p.specs || {}).map(([k, v]) => `<li><span>${k}</span><b>${v}</b></li>`).join("")}</ul>
+        <ul class="spec">${Object.entries(p.specs || {}).map(([k, v]) => `<li><span>${esc(k)}</span><b>${esc(v)}</b></li>`).join("")}</ul>
         <div class="qty">
           <button type="button" id="minus">−</button>
           <strong id="qty">1</strong>
@@ -1495,15 +1537,19 @@ function initLogin() {
   form.onsubmit = async (e) => {
     e.preventDefault();
     showFormError("#login-error", "");
+    const btn = form.querySelector("button[type='submit']");
+    if (btn && btn.disabled) return;
+    if (btn) btn.disabled = true;
     try {
       const data = await api("/api/login", {
         method: "POST",
         body: JSON.stringify({ login: form.login.value, password: form.password.value })
       });
-      if (data.token) try { localStorage.setItem("sso_access_token", data.token); } catch (_e) {}
+      try { localStorage.removeItem("sso_access_token"); } catch (_e) {}
       afterLoginRedirect(data.user || { isAdmin: false });
     } catch (err) {
       showFormError("#login-error", err.message);
+      if (btn) btn.disabled = false;
     }
   };
 }
@@ -1550,18 +1596,32 @@ function initSignup() {
       showFormError("#signup-error", "만 14세 이상만 가입할 수 있습니다.");
       return;
     }
-    if (!form.agree.checked) {
-      showFormError("#signup-error", "이용약관 및 개인정보처리방침에 동의해 주세요.");
+    if (!form.termsAgree || !form.termsAgree.checked) {
+      showFormError("#signup-error", "이용약관에 동의해 주세요.");
       return;
     }
+    if (!form.privacyAgree || !form.privacyAgree.checked) {
+      showFormError("#signup-error", "개인정보 수집·이용에 동의해 주세요.");
+      return;
+    }
+    if (!form.jointUseAgree || !form.jointUseAgree.checked) {
+      showFormError("#signup-error", "통합회원 개인정보 공동이용(제공)에 동의해 주세요.");
+      return;
+    }
+    const submitBtn = form.querySelector("button[type='submit']");
+    if (submitBtn && submitBtn.disabled) return;
+    if (submitBtn) submitBtn.disabled = true;
     try {
-      const data = await api("/api/signup", {
+      await api("/api/signup", {
         method: "POST",
         body: JSON.stringify({
           email: form.email.value,
           name: form.name.value,
           phone: form.phone.value,
           age14: true,
+          termsAgree: true,
+          privacyAgree: true,
+          jointUseAgree: true,
           marketing: form.marketing ? form.marketing.checked : false,
           password: form.password.value,
           passwordConfirm: form.passwordConfirm.value,
@@ -1570,10 +1630,11 @@ function initSignup() {
           address_detail: form.address_detail ? form.address_detail.value : ""
         })
       });
-      if (data.token) try { localStorage.setItem("sso_access_token", data.token); } catch (_e) {}
+      try { localStorage.removeItem("sso_access_token"); } catch (_e) {}
       location.href = loginNext();
     } catch (err) {
       showFormError("#signup-error", err.message);
+      if (submitBtn) submitBtn.disabled = false;
     }
   };
 }
@@ -1886,11 +1947,13 @@ function mypageOrderCard(o, user, carriers, options) {
   const items = (o.items || []).map((i) => `${esc(i.name)} × ${i.qty}`).join("<br>");
   const topics = (o.topics || []).map(esc).join(", ");
   const canTrack = (o.status === "SHIPPING" || o.status === "SHIPPED" || o.status === "DELIVERED") && (o.trackingUrl || o.trackingNumber);
-  const track = canTrack
-    ? `<a class="btn btn-outline" href="${esc(o.trackingUrl || ("https://tracker.delivery/#/kr.cjlogistics/" + encodeURIComponent(o.trackingNumber)))}" target="_blank" rel="noopener">배송조회</a>`
+  const trackHref = safeUrl(o.trackingUrl || ("https://tracker.delivery/#/kr.cjlogistics/" + encodeURIComponent(o.trackingNumber || "")));
+  const track = (canTrack && trackHref)
+    ? `<a class="btn btn-outline" href="${esc(trackHref)}" target="_blank" rel="noopener">배송조회</a>`
     : (o.status === "SHIPPING" || o.status === "PREPARING" ? `<span class="muted">운송장 준비 중</span>` : "");
-  const receipt = o.receiptUrl
-    ? `<a class="btn btn-outline" href="${esc(o.receiptUrl)}" target="_blank" rel="noopener">영수증 보기</a>`
+  const receiptHref = safeUrl(o.receiptUrl);
+  const receipt = receiptHref
+    ? `<a class="btn btn-outline" href="${esc(receiptHref)}" target="_blank" rel="noopener">영수증 보기</a>`
     : "";
   const canShip = o.status === "PAID" || o.status === "PREPARING" || o.status === "SHIPPING";
   const admin = (manage && isAdminUser(user))
@@ -1915,7 +1978,7 @@ function mypageOrderCard(o, user, carriers, options) {
     <div class="order-top">
       <div>
         <b>${esc(o.number)}</b>
-        <span class="status-pill ${statusClass(o.status)}">${statusLabel(o.status)}</span>
+        <span class="status-pill ${esc(statusClass(o.status))}">${esc(statusLabel(o.status))}</span>
       </div>
       <small>${esc((o.createdAt || "").replace("T", " ").slice(0, 16))}</small>
     </div>
@@ -2301,11 +2364,11 @@ function initAccount() {
     bits.push(user.phone || "휴대폰 미등록");
     if (isAdminUser(user)) bits.push("관리자");
     document.querySelector("#account-phone").textContent = bits.join(" · ");
-    const adminPath = user.adminPath || "/hyundai-control-99";
+    const adminPath = safeUrl(user.adminPath || "");
     const adminLink = document.querySelector("#admin-link");
     const dashLink = document.querySelector("#admin-dash-link");
     const adminBanner = document.querySelector("#admin-mypage-banner");
-    if (isAdminUser(user)) {
+    if (isAdminUser(user) && adminPath) {
       if (adminLink) {
         adminLink.hidden = false;
         adminLink.href = adminPath;
@@ -2353,6 +2416,7 @@ function initAccount() {
       if (profile.zipcode) profile.zipcode.value = user.zipcode || "";
       if (profile.address_basic) profile.address_basic.value = user.addressBasic || "";
       if (profile.address_detail) profile.address_detail.value = user.addressDetail || "";
+      if (profile.marketingAgreed) profile.marketingAgreed.checked = Boolean(user.marketingAgreed);
       if (!isAdminUser(user)) bindPostcode(document.querySelector("#profile-postcode-btn"), profile);
       profile.onsubmit = async (e) => {
         e.preventDefault();
@@ -2380,6 +2444,7 @@ function initAccount() {
               name: profile.name.value,
               phone: profile.phone.value,
               email: profile.email ? profile.email.value : user.email,
+              marketingAgreed: profile.marketingAgreed ? profile.marketingAgreed.checked : undefined,
               address: isAdminUser(user) ? (user.address || "") : (profile.address ? profile.address.value : ""),
               zipcode: isAdminUser(user) ? (user.zipcode || "") : (profile.zipcode ? profile.zipcode.value : ""),
               address_basic: isAdminUser(user) ? (user.addressBasic || "") : (profile.address_basic ? profile.address_basic.value : ""),
@@ -2465,6 +2530,7 @@ function initOrders() {
     }
 
     async function load() {
+      if (box) box.innerHTML = skeletonCardsHTML(3);
       const data = await api("/api/orders");
       state.orders = data.orders || [];
       state.carriers = data.carriers && data.carriers.length ? data.carriers : SHIP_CARRIERS;
@@ -2482,10 +2548,10 @@ function initOrders() {
     if (rangeEl) rangeEl.onchange = () => { state.days = Number(rangeEl.value) || 365; paint(); };
     if (sortEl) sortEl.onchange = () => { state.sort = sortEl.value === "asc" ? "asc" : "desc"; paint(); };
     if (searchEl) {
-      searchEl.oninput = () => {
+      searchEl.oninput = debounce(() => {
         state.q = searchEl.value;
         paint();
-      };
+      }, 250);
     }
     if (xlsxBtn) {
       xlsxBtn.onclick = () => downloadOrdersXlsx(currentRows(), state.carriers);
@@ -2495,6 +2561,11 @@ function initOrders() {
     try {
       await load();
     } catch (err) {
+      if (box) {
+        box.innerHTML = `<div class="empty-cta"><p class="empty">${esc(err.message || "주문 내역을 불러오지 못했습니다.")}</p><button type="button" class="btn btn-teal" id="retry-orders-btn">다시 시도</button></div>`;
+        const retryBtn = box.querySelector("#retry-orders-btn");
+        if (retryBtn) retryBtn.onclick = () => load().catch((e) => toast(e.message));
+      }
       toast(err.message);
     }
   });
@@ -2520,7 +2591,8 @@ function initCheckout() {
     }
     const box = document.querySelector("#checkout-items");
     const totalEl = document.querySelector("#checkout-total");
-    const checkoutState = { previewTotal: 0 };
+    const hygieneBox = document.querySelector("#checkout-hygiene-notice");
+    const checkoutState = { previewTotal: 0, isSubmitting: false };
     function paintCheckout() {
       const items = checkoutItems();
       if (!box) return items;
@@ -2531,24 +2603,27 @@ function initCheckout() {
           if (submitBtn) submitBtn.disabled = true;
         }
         if (totalEl) totalEl.innerHTML = "";
+        if (hygieneBox) hygieneBox.hidden = true;
         checkoutState.previewTotal = 0;
         return items;
       }
       if (form) {
         const submitBtn = form.querySelector("button[type=submit]");
-        if (submitBtn) submitBtn.disabled = false;
+        if (submitBtn && !checkoutState.isSubmitting) submitBtn.disabled = false;
       }
       let sum = 0;
+      const hygieneNames = [];
       box.innerHTML = items.map((i) => {
         const p = productById(i.id);
         if (!p) return "";
+        if (p.isHygiene || p.is_hygiene_product) hygieneNames.push(p.name);
         const unit = isWelfare(p) ? copay(p.price) : (p.salePrice || p.price);
         const pay = unit * i.qty;
         sum += pay;
         return `<div class="cart-item is-checkout">
           ${thumbHTML(p, "cart-item-thumb")}
           <div>
-            <b>${esc(p.name)}</b>
+            <b>${esc(p.name)}</b>${(p.isHygiene || p.is_hygiene_product) ? ' <span class="badge" style="background:#ffe3e3;color:#a61e4d">위생용품</span>' : ""}
             <div>${won(pay)}</div>
             <div class="qty-ctrl">
               <button type="button" data-qty="-1" data-qty-id="${esc(p.id)}" aria-label="수량 줄이기" ${i.qty <= 1 ? "disabled" : ""}>−</button>
@@ -2558,6 +2633,15 @@ function initCheckout() {
           </div>
         </div>`;
       }).join("");
+      if (hygieneBox) {
+        if (hygieneNames.length) {
+          hygieneBox.hidden = false;
+          hygieneBox.textContent = "위생용품 반품 제한 안내: [" + hygieneNames.join(", ") + "] 상품은 위생·피부 접촉 품목으로, 포장 개봉·사용 후 단순 변심에 의한 교환·반품이 제한됩니다.";
+        } else {
+          hygieneBox.hidden = true;
+          hygieneBox.textContent = "";
+        }
+      }
       const ship = sum >= 50000 ? 0 : 3000;
       checkoutState.previewTotal = sum + ship;
       if (totalEl) {
@@ -2596,6 +2680,8 @@ function initCheckout() {
     });
     form.onsubmit = async (e) => {
       e.preventDefault();
+      if (checkoutState.isSubmitting) return;
+      checkoutState.isSubmitting = true;
       showFormError("#checkout-error", "");
       const submitBtn = form.querySelector("button[type=submit]");
       if (submitBtn) submitBtn.disabled = true;
@@ -2650,6 +2736,7 @@ function initCheckout() {
           throw new Error(explainTossError(tossErr));
         }
       } catch (err) {
+        checkoutState.isSubmitting = false;
         if (submitBtn) submitBtn.disabled = false;
         showFormError("#checkout-error", err.message);
       }
@@ -2711,6 +2798,17 @@ function initPaymentFail() {
   const result = document.querySelector("#payment-result");
   const message = params.get("message");
   if (result && message) result.textContent = message;
+  const orderId = params.get("orderId");
+  if (orderId) {
+    api("/api/payments/fail", {
+      method: "POST",
+      body: JSON.stringify({
+        orderId,
+        code: params.get("code") || "",
+        message: message || ""
+      })
+    }).catch(() => {});
+  }
 }
 
 function initOrderComplete() {
@@ -2888,13 +2986,17 @@ function initAdmin() {
     company.onsubmit = async (e) => {
       e.preventDefault();
       const body = {};
-      ["shop_company_name", "shop_owner", "shop_privacy_officer", "shop_biz_no", "shop_online_sales_no", "shop_medical_sales_no", "shop_phone", "shop_email", "shop_address"].forEach((key) => {
-        body[key] = company[key].value;
+      ["shop_company_name", "shop_owner", "shop_privacy_officer", "shop_biz_no", "shop_online_sales_no", "shop_medical_sales_no", "shop_phone", "shop_email", "shop_hosting_provider", "shop_address"].forEach((key) => {
+        if (company[key]) body[key] = company[key].value;
       });
-      await api("/api/admin/company", { method: "POST", body: JSON.stringify(body) });
-      toast("회사 정보를 저장했습니다.");
+      try {
+        await api("/api/admin/company", { method: "POST", body: JSON.stringify(body) });
+        toast("회사 정보를 저장했습니다.");
+      } catch (err) {
+        toast(err.message || "회사 정보 저장에 실패했습니다.");
+      }
     };
-    await loadAdminOrders();
+    await loadAdminOrders().catch((err) => toast(err.message || "주문 목록을 불러오지 못했습니다."));
   });
 }
 
@@ -2949,7 +3051,7 @@ async function loadAdminOrders() {
         : "";
       return `<article class="order-card">
         <div class="order-top">
-          <div><b>${esc(o.number)}</b> <span class="status-pill ${statusClass(o.status)}">${statusLabel(o.status)}</span></div>
+          <div><b>${esc(o.number)}</b> <span class="status-pill ${esc(statusClass(o.status))}">${esc(statusLabel(o.status))}</span></div>
           <small>${esc((o.createdAt || "").replace("T", " ").slice(0, 16))}</small>
         </div>
         <p>주문자 ${esc(o.name || "")} · ${esc(o.phone || "")}</p>

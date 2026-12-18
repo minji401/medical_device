@@ -65,14 +65,19 @@ function createPreorderHandler(deps) {
       return res.status(400).json({ success: false, error: err.message || "배송 정보를 확인해 주세요." });
     }
 
-    const user = await currentUser(req);
-    const snapshots = built.items.map((item, index) => ({
+    let user = null;
+    try {
+      user = await currentUser(req);
+    } catch (err) {
+      return res.status(500).json({ success: false, error: "회원 정보를 확인하지 못했습니다." });
+    }
+    const snapshots = built.items.map((item) => ({
       id: item.id,
       name: item.name,
       qty: item.qty,
       unit: item.unit,
       total: item.total,
-      option_text: requested[index] && requested[index].option_text ? requested[index].option_text : ""
+      option_text: item.option_text || ""
     }));
     const orderName = orderNameFromItems(snapshots);
     const priced = withShipping(built.total);
@@ -154,7 +159,7 @@ function cancelOrderHandler() {
     let order = await db.findOrderById(id);
     if (!order) order = await db.findOrderByNumber(id);
     if (!order) return res.status(404).json({ error: "주문을 찾을 수 없습니다." });
-    if (req.user.role !== "admin" && order.userId !== req.user.id) {
+    if (!db.isShopAdmin(req.user) && order.userId !== req.user.id) {
       return res.status(403).json({ error: "본인 주문만 취소할 수 있습니다." });
     }
     const policy = cancelPolicy(order);

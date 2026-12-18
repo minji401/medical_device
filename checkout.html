@@ -39,8 +39,10 @@
         <label>상세 주소</label>
         <input name="address_detail" placeholder="동·호수" />
         <div class="policy-box">
-          <h3>청약철회 안내</h3>
-          <p>수령 후 7일 이내 반품이 가능합니다. 단순 변심 배송비는 고객 부담, 하자 시 판매자 부담입니다. 위생용품은 개봉 후 단순 변심 반품이 제한됩니다.</p>
+          <h3>청약철회 및 환불 안내</h3>
+          <p>수령 후 7일 이내 반품·청약철회가 가능합니다. 단순 변심 배송비는 고객 부담, 상품 하자·오배송 시 판매자 부담입니다. 위생용품 및 피부 접촉 의료기기는 개봉 후 단순 변심 반품이 제한됩니다.</p>
+          <p style="margin-top:6px"><a href="/returns/" target="_blank" rel="noopener">상세 교환·반품·환불 규정 확인하기 →</a></p>
+          <div id="checkout-hygiene-notice" class="hygiene-notice" hidden style="margin-top:8px;padding:10px;border-radius:8px;background:#fff5f5;border:1px solid #f5c2c7;color:#842029;font-size:13px"></div>
         </div>
         <label>요청 사항</label>
         <textarea name="memo" placeholder="방문 시간, 설치 장소, 등급 여부를 적어 주세요."></textarea>
@@ -56,7 +58,6 @@
     </div>
   </section>
   <div id="site-footer"></div>
-  <script src="https://t1.daumcdn.net/mapjsapi/bundle/postcode/prod/postcode.v2.js"></script>
   <script src="js/data.js"></script>
   <script src="js/app.js"></script>
   <script>Oncare.initCheckout();</script>
