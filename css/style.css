@@ -1379,24 +1379,6 @@ body:has(.auth-page) .mobile-nav { display: none; }
   gap: 16px;
 }
 .order-card { margin-bottom: 16px; }
-#admin-dashboard {
-  display: grid;
-  gap: 24px;
-}
-#admin-dashboard .panel { margin-top: 0; }
-#admin-orders {
-  display: grid;
-  gap: 12px;
-  margin-top: 16px;
-}
-#admin-orders .order-card {
-  margin-bottom: 0;
-  box-shadow: none;
-  border: 1px solid var(--line);
-  padding: 18px 20px;
-  border-radius: 16px;
-}
-#admin-low ul { margin: 8px 0 0; padding-left: 18px; }
 .form-checks {
   display: grid;
   gap: 10px;

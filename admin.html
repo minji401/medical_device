@@ -3,96 +3,226 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="robots" content="noindex, nofollow" />
   <title>관리자 | 현대 의료기</title>
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard/dist/web/static/pretendard.css" />
   <link rel="stylesheet" href="css/style.css" />
+  <link rel="stylesheet" href="css/admin.css" />
 </head>
-<body>
-  <div id="site-header"></div>
-  <section class="page-hero">
-    <div class="wrap">
+<body class="admin-body">
+  <!-- 로그인 화면 -->
+  <section class="admin-gate-wrap" id="admin-gate" hidden>
+    <div class="panel admin-gate">
+      <p class="admin-gate-brand">현대 의료기 관리자</p>
       <h1 id="admin-hero-title">관리자 로그인</h1>
-      <p id="admin-hero-lead">헤리움 관리자 계정으로 로그인해 주세요.</p>
+      <p class="muted" id="admin-hero-lead">헤리움 관리자 계정으로 로그인해 주세요.</p>
+      <p class="form-error" id="admin-login-error" hidden></p>
+      <form class="form" id="admin-login-form">
+        <label for="admin-login-id">아이디 또는 이메일</label>
+        <input id="admin-login-id" name="login" required autocomplete="username" />
+        <label for="admin-login-password">비밀번호</label>
+        <input id="admin-login-password" name="password" type="password" required autocomplete="current-password" />
+        <button class="btn btn-teal" type="submit" style="margin-top:12px">관리자 로그인</button>
+      </form>
+      <p style="margin-top:12px"><a class="btn btn-outline" id="admin-login-page" href="login.html">로그인 페이지로 이동</a></p>
     </div>
   </section>
-  <section class="section" style="padding-top:0">
-    <div class="wrap">
-      <div class="panel" id="admin-gate" hidden>
-        <h2>관리자 로그인이 필요합니다</h2>
-        <p class="muted">헤리움 관리자 계정으로 로그인한 뒤 이 페이지를 이용할 수 있습니다.</p>
-        <p class="form-error" id="admin-login-error" hidden></p>
-        <form class="form" id="admin-login-form">
-          <label for="admin-login-id">아이디 또는 이메일</label>
-          <input id="admin-login-id" name="login" required autocomplete="username" />
-          <label for="admin-login-password">비밀번호</label>
-          <input id="admin-login-password" name="password" type="password" required autocomplete="current-password" />
-          <button class="btn btn-teal" type="submit" style="margin-top:12px">관리자 로그인</button>
-        </form>
-        <p style="margin-top:12px"><a class="btn btn-outline" id="admin-login-page" href="login.html">로그인 페이지로 이동</a></p>
+
+  <!-- 관리자 대시보드 -->
+  <div class="admin-shell" id="admin-dashboard" hidden>
+    <aside class="admin-side">
+      <a class="admin-brand" href="#home">현대 의료기 <span>관리자</span></a>
+      <nav class="admin-nav" aria-label="관리자 메뉴">
+        <a href="#home" data-nav="home">첫 화면</a>
+        <p class="admin-nav-group">주문</p>
+        <a href="#orders" data-nav="orders">주문·배송 <span class="admin-badge" data-badge="toShip" hidden></span></a>
+        <a href="#cancel" data-nav="cancel">취소 요청 <span class="admin-badge" data-badge="cancelRequested" hidden></span></a>
+        <p class="admin-nav-group">상품</p>
+        <a href="#products" data-nav="products">상품 목록·수정</a>
+        <a href="#stock" data-nav="stock">재고 부족 <span class="admin-badge" data-badge="lowStock" hidden></span></a>
+        <a href="#qna" data-nav="qna">상품 문의 <span class="admin-badge" data-badge="pendingInquiries" hidden></span></a>
+        <a href="#reviews" data-nav="reviews">상품 후기</a>
+        <p class="admin-nav-group">고객</p>
+        <a href="#members" data-nav="members">회원·구매액</a>
+        <a href="#password" data-nav="password">비밀번호 요청 <span class="admin-badge" data-badge="passwordHelp" hidden></span></a>
+        <p class="admin-nav-group">설정</p>
+        <a href="#company" data-nav="company">회사·사업자 정보</a>
+      </nav>
+      <div class="admin-side-foot">
+        <a href="/" target="_blank" rel="noopener">쇼핑몰 보기</a>
+        <button type="button" class="admin-link-btn" id="admin-logout">로그아웃</button>
       </div>
-      <div id="admin-dashboard" hidden>
-      <div class="panel">
-        <h2>주문·배송 관리</h2>
-        <label>상태 필터
-          <select id="admin-order-status"></select>
-        </label>
-        <div id="admin-orders" style="margin-top:12px"></div>
-      </div>
-      <div class="panel" id="admin-low"></div>
-      <form class="panel form" id="product-form">
-        <h2>상품 등록/수정</h2>
-        <label>상품 ID</label>
-        <input name="id" required />
-        <label>상품명</label>
-        <input name="name" required />
-        <label>판매가</label>
-        <input name="price" type="number" required />
-        <label>할인가</label>
-        <input name="sale_price" type="number" />
-        <label>재고</label>
-        <input name="stock" type="number" value="0" />
-        <label>카테고리</label>
-        <input name="category" />
-        <label>대표 이미지 URL</label>
-        <input name="thumbnail_url" placeholder="https://..." />
-        <label>추가 이미지 URL (줄마다 1개)</label>
-        <textarea name="images" rows="4" placeholder="https://...&#10;https://..."></textarea>
-        <label>상세 설명</label>
-        <textarea name="description" rows="4"></textarea>
-        <div class="form-checks">
-          <label class="check"><input type="checkbox" name="is_hygiene_product" /> 위생용품(개봉 시 반품 제한)</label>
-          <label class="check"><input type="checkbox" name="is_active" checked /> 판매 중</label>
+    </aside>
+
+    <main class="admin-main">
+      <!-- 첫 화면 -->
+      <section class="admin-page" data-page="home">
+        <h1 class="admin-title">오늘 할 일</h1>
+        <div class="admin-cards">
+          <a class="admin-card" href="#orders"><span>발송할 주문</span><b data-count="toShip">-</b></a>
+          <a class="admin-card" href="#cancel"><span>취소 요청</span><b data-count="cancelRequested">-</b></a>
+          <a class="admin-card" href="#qna"><span>답변 안 한 문의</span><b data-count="pendingInquiries">-</b></a>
+          <a class="admin-card" href="#stock"><span>재고 10개 이하</span><b data-count="lowStock">-</b></a>
+          <a class="admin-card" href="#password"><span>비밀번호 요청</span><b data-count="passwordHelp">-</b></a>
         </div>
-        <button class="btn btn-teal" type="submit">저장</button>
-        <p class="form-error" id="admin-error" hidden></p>
-      </form>
-      <form class="panel form" id="company-form">
-        <h2>회사 정보</h2>
-        <label>상호명</label>
-        <input name="shop_company_name" placeholder="[상호명]" />
-        <label>대표자</label>
-        <input name="shop_owner" placeholder="[대표자 성명]" />
-        <label>개인정보보호책임자</label>
-        <input name="shop_privacy_officer" placeholder="[책임자 성명]" />
-        <label>사업자번호</label>
-        <input name="shop_biz_no" />
-        <label>통신판매업신고번호</label>
-        <input name="shop_online_sales_no" />
-        <label>의료기기판매업신고번호</label>
-        <input name="shop_medical_sales_no" />
-        <label>고객센터</label>
-        <input name="shop_phone" placeholder="[전화번호]" />
-        <label>이메일</label>
-        <input name="shop_email" placeholder="[고객센터 이메일]" />
-        <label>사업장 소재지</label>
-        <input name="shop_address" placeholder="[사업장 주소 입력]" />
-        <label>호스팅 제공자</label>
-        <input name="shop_hosting_provider" placeholder="예: Render" />
-        <button class="btn btn-teal" type="submit">회사 정보 저장</button>
-      </form>
-      </div>
-    </div>
-  </section>
+        <div class="admin-box">
+          <div class="admin-box-head"><h2>최근 주문</h2><a href="#orders">전체 보기</a></div>
+          <div id="admin-recent-orders"><p class="muted">불러오는 중…</p></div>
+        </div>
+      </section>
+
+      <!-- 주문·배송 / 취소 요청 -->
+      <section class="admin-page" data-page="orders" hidden>
+        <h1 class="admin-title" id="admin-orders-title">주문·배송</h1>
+        <p class="admin-help" id="admin-orders-help">결제가 끝난 주문에 송장번호를 넣으면 배송중으로 바뀌고 고객에게 배송 조회가 열립니다.</p>
+        <div class="admin-toolbar">
+          <label>상태
+            <select id="admin-order-status"></select>
+          </label>
+        </div>
+        <div id="admin-orders"></div>
+      </section>
+
+      <!-- 상품 목록 -->
+      <section class="admin-page" data-page="products" hidden>
+        <h1 class="admin-title">상품 목록·수정</h1>
+        <p class="admin-help">상품을 누르면 사진, 설명, 재고, 판매 여부를 고칠 수 있습니다.</p>
+        <div class="admin-toolbar">
+          <input type="search" id="admin-product-q" placeholder="상품명으로 찾기" />
+          <select id="admin-product-cat"><option value="">모든 분류</option></select>
+          <label class="admin-check"><input type="checkbox" id="admin-product-inactive" /> 판매중지만</label>
+        </div>
+        <div class="admin-table-wrap">
+          <table class="admin-table admin-products">
+            <colgroup><col class="c-img"><col><col class="c-cat"><col class="c-price"><col class="c-stock"><col class="c-state"><col class="c-act"></colgroup>
+            <thead><tr><th>사진</th><th>상품명</th><th>분류</th><th>판매가</th><th>재고</th><th>상태</th><th></th></tr></thead>
+            <tbody id="admin-product-rows"><tr><td colspan="7" class="admin-empty">불러오는 중…</td></tr></tbody>
+          </table>
+        </div>
+      </section>
+
+      <!-- 상품 등록/수정 -->
+      <section class="admin-page" data-page="product-edit" hidden>
+        <p><a href="#products" class="admin-back">← 상품 목록으로</a></p>
+        <h1 class="admin-title" id="admin-product-title">상품 수정</h1>
+        <form class="panel form admin-form" id="product-form">
+          <input type="hidden" name="id" />
+          <label>상품명</label>
+          <input name="name" required />
+          <div class="row">
+            <div><label>판매가 (원)</label><input name="price" type="number" min="1" required /></div>
+            <div><label>할인가 (원, 없으면 비워 두기)</label><input name="sale_price" type="number" min="1" /></div>
+          </div>
+          <div class="row">
+            <div><label>재고 (개)</label><input name="stock" type="number" min="0" value="0" /></div>
+            <div><label>분류</label><select name="category"><option value="">분류 선택</option></select></div>
+          </div>
+          <label>사진</label>
+          <div class="admin-photos" id="admin-photos"></div>
+          <div class="admin-photo-add">
+            <label class="btn btn-outline admin-upload">사진 파일 올리기
+              <input type="file" id="admin-photo-file" accept="image/jpeg,image/png,image/webp" multiple hidden />
+            </label>
+            <input type="url" id="admin-photo-url" placeholder="또는 사진 주소(https://…) 붙여넣기" />
+            <button class="btn btn-outline" type="button" id="admin-photo-url-add">주소 추가</button>
+          </div>
+          <p class="admin-help">첫 번째 사진이 대표 사진입니다. 사진을 누르면 대표로 바꾸거나 뺄 수 있습니다.</p>
+          <input type="hidden" name="thumbnail_url" />
+          <textarea name="images" hidden></textarea>
+          <label>상세 설명</label>
+          <textarea name="description" rows="6"></textarea>
+          <div class="form-checks">
+            <label class="check"><input type="checkbox" name="is_hygiene_product" /> 위생용품 (개봉하면 반품 제한)</label>
+            <label class="check"><input type="checkbox" name="is_active" checked /> 판매 중</label>
+          </div>
+          <p class="form-error" id="admin-error" hidden></p>
+          <div class="admin-form-actions">
+            <a class="btn btn-outline" href="#products">취소</a>
+            <button class="btn btn-teal" type="submit">저장</button>
+          </div>
+        </form>
+      </section>
+
+      <!-- 재고 부족 -->
+      <section class="admin-page" data-page="stock" hidden>
+        <h1 class="admin-title">재고 부족</h1>
+        <p class="admin-help">재고가 10개 이하인 판매 중 상품입니다. 숫자를 고치고 저장을 누르면 바로 바뀝니다.</p>
+        <div class="admin-table-wrap">
+          <table class="admin-table">
+            <thead><tr><th>상품명</th><th style="width:220px">재고</th></tr></thead>
+            <tbody id="admin-stock-rows"></tbody>
+          </table>
+        </div>
+      </section>
+
+      <!-- 상품 문의 -->
+      <section class="admin-page" data-page="qna" hidden>
+        <h1 class="admin-title">상품 문의</h1>
+        <div class="admin-tabs" id="admin-qna-tabs">
+          <button type="button" class="is-on" data-qna-filter="PENDING">답변 대기</button>
+          <button type="button" data-qna-filter="ALL">전체</button>
+        </div>
+        <div id="admin-qna-list"></div>
+      </section>
+
+      <!-- 상품 후기 -->
+      <section class="admin-page" data-page="reviews" hidden>
+        <h1 class="admin-title">상품 후기</h1>
+        <p class="admin-help">구매한 고객이 남긴 후기입니다. 광고나 욕설 등 부적절한 후기만 삭제해 주세요.</p>
+        <div id="admin-review-list"></div>
+      </section>
+
+      <!-- 회원·구매액 -->
+      <section class="admin-page" data-page="members" hidden>
+        <h1 class="admin-title">회원·구매액</h1>
+        <p class="admin-help">결제가 끝난 주문이 있는 회원을 누적 구매액 순으로 보여 줍니다.</p>
+        <div class="admin-table-wrap">
+          <table class="admin-table">
+            <thead><tr><th>이름</th><th>주문 수</th><th>누적 구매액</th><th>최근 주문일</th></tr></thead>
+            <tbody id="admin-member-rows"></tbody>
+          </table>
+        </div>
+      </section>
+
+      <!-- 비밀번호 요청 -->
+      <section class="admin-page" data-page="password" hidden>
+        <h1 class="admin-title">비밀번호 요청</h1>
+        <div id="password-help"></div>
+      </section>
+
+      <!-- 회사 정보 -->
+      <section class="admin-page" data-page="company" hidden>
+        <h1 class="admin-title">회사·사업자 정보</h1>
+        <p class="admin-help">쇼핑몰 맨 아래와 이용약관·개인정보처리방침에 표시됩니다.</p>
+        <form class="panel form admin-form" id="company-form">
+          <div class="row">
+            <div><label>상호명</label><input name="shop_company_name" placeholder="[상호명]" /></div>
+            <div><label>대표자</label><input name="shop_owner" placeholder="[대표자 성명]" /></div>
+          </div>
+          <div class="row">
+            <div><label>사업자번호</label><input name="shop_biz_no" /></div>
+            <div><label>개인정보보호책임자</label><input name="shop_privacy_officer" placeholder="[책임자 성명]" /></div>
+          </div>
+          <div class="row">
+            <div><label>통신판매업신고번호</label><input name="shop_online_sales_no" /></div>
+            <div><label>의료기기판매업신고번호</label><input name="shop_medical_sales_no" /></div>
+          </div>
+          <div class="row">
+            <div><label>고객센터 전화</label><input name="shop_phone" placeholder="[전화번호]" /></div>
+            <div><label>이메일</label><input name="shop_email" placeholder="[고객센터 이메일]" /></div>
+          </div>
+          <label>사업장 소재지</label>
+          <input name="shop_address" placeholder="[사업장 주소 입력]" />
+          <label>호스팅 제공자</label>
+          <input name="shop_hosting_provider" placeholder="예: Render" />
+          <div class="admin-form-actions">
+            <button class="btn btn-teal" type="submit">회사 정보 저장</button>
+          </div>
+        </form>
+      </section>
+    </main>
+  </div>
+
   <div id="admin-cancel-modal" class="admin-modal" hidden>
     <div class="admin-modal-dim" data-cancel-modal-close></div>
     <div class="admin-modal-box" role="dialog" aria-labelledby="admin-cancel-title">
@@ -119,9 +249,9 @@
       </form>
     </div>
   </div>
-  <div id="site-footer"></div>
   <script src="js/data.js"></script>
   <script src="js/app.js"></script>
+  <script src="js/admin.js"></script>
   <script>Oncare.initAdmin();</script>
 </body>
 </html>

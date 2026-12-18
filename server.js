@@ -1279,10 +1279,65 @@ adminRoutes.attach(app, { requireAdmin });
 
 app.get("/api/admin/products", requireAdmin, asyncHandler(async (_req, res) => {
   const products = await productStore.all(catalog);
+  const everything = await productStore.allForAdmin(catalog);
   res.json({
     products,
+    all: everything,
+    categories: catalog.CATEGORIES || [],
     lowStock: products.filter((p) => Number(p.stock) <= 10)
   });
+}));
+
+function productNameMap(list) {
+  const names = {};
+  (list || []).forEach((p) => { names[p.id] = p.name; });
+  return names;
+}
+
+// 관리자 첫 화면: 오늘 할 일 숫자와 최근 주문
+app.get("/api/admin/summary", requireAdmin, asyncHandler(async (_req, res) => {
+  const orders = await db.listOrders({ all: true });
+  const products = await productStore.all(catalog);
+  const inquiries = await db.listAllInquiries();
+  const help = await db.listPasswordHelp();
+  const count = (codes) => orders.filter((o) => codes.indexOf(o.status) >= 0).length;
+  res.json({
+    counts: {
+      toShip: count(["PAID", "PREPARING"]),
+      cancelRequested: count(["CANCEL_REQUESTED"]),
+      pendingInquiries: inquiries.filter((q) => q.status === "PENDING").length,
+      lowStock: products.filter((p) => Number(p.stock) <= 10).length,
+      passwordHelp: help.length
+    },
+    recentOrders: orders.slice(0, 6).map((o) => ({
+      id: o.id,
+      number: o.number,
+      status: o.status,
+      total: o.total,
+      createdAt: o.createdAt,
+      firstItem: ((o.items || [])[0] || {}).name || "",
+      itemCount: (o.items || []).length
+    }))
+  });
+}));
+
+app.get("/api/admin/inquiries", requireAdmin, asyncHandler(async (_req, res) => {
+  const names = productNameMap(await productStore.allForAdmin(catalog));
+  const items = (await db.listAllInquiries()).map((q) => Object.assign(q, { productName: names[q.productId] || q.productId }));
+  items.sort((a, b) => (a.status === b.status ? 0 : a.status === "PENDING" ? -1 : 1));
+  res.json({ inquiries: items });
+}));
+
+app.get("/api/admin/reviews", requireAdmin, asyncHandler(async (_req, res) => {
+  const names = productNameMap(await productStore.allForAdmin(catalog));
+  res.json({ reviews: (await db.listRecentReviews()).map((r) => Object.assign(r, { productName: names[r.productId] || r.productId })) });
+}));
+
+app.delete("/api/admin/reviews/:id", requireAdmin, asyncHandler(async (req, res) => {
+  const ok = await db.deleteReview(req.params.id);
+  if (!ok) return res.status(404).json({ error: "후기를 찾을 수 없습니다." });
+  await db.writeAudit(req.user.id, "review_delete", req.params.id, req.ip || "");
+  res.json({ ok: true });
 }));
 
 app.get("/api/company", asyncHandler(async (_req, res) => {
@@ -1310,11 +1365,22 @@ app.post("/api/admin/company", requireAdmin, asyncHandler(async (req, res) => {
 app.get("/api/admin/members", requireAdmin, asyncHandler(async (_req, res) => {
   const orders = await db.listOrders({ all: true });
   const users = {};
+  const members = {};
   orders.forEach((o) => {
     if (!o.userId) return;
+    // 결제가 끝나지 않은 주문(결제창만 열었다 닫은 것 등)은 회원 목록에 세지 않는다
+    const paid = ["PAID", "PREPARING", "SHIPPING", "SHIPPED", "DELIVERED", "CANCEL_REQUESTED"].indexOf(o.status) >= 0;
     users[o.userId] = (users[o.userId] || 0) + (Number(o.total) || 0);
+    const m = members[o.userId] || (members[o.userId] = { userId: o.userId, name: o.name || "", orders: 0, total: 0, lastOrderAt: "" });
+    if (!m.name && o.name) m.name = o.name;
+    if (paid) {
+      m.orders += 1;
+      m.total += Number(o.total) || 0;
+    }
+    if (!m.lastOrderAt || String(o.createdAt) > m.lastOrderAt) m.lastOrderAt = String(o.createdAt || "");
   });
-  res.json({ totals: users });
+  const list = Object.keys(members).map((k) => members[k]).filter((m) => m.orders > 0).sort((a, b) => b.total - a.total);
+  res.json({ totals: users, members: list });
 }));
 
 app.use((err, req, res, next) => {

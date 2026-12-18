@@ -66,6 +66,19 @@ async function all(catalog) {
   return (catalog.PRODUCTS || []).map((p) => overlay(p, byId[p.id])).filter((p) => p.isActive !== false);
 }
 
+// 관리자 목록: 판매중지 상품까지, 카탈로그에 없는 직접 등록 상품도 함께
+async function allForAdmin(catalog) {
+  const rows = await db.listProducts();
+  const byId = {};
+  rows.forEach((row) => { byId[row.id] = row; });
+  const list = (catalog.PRODUCTS || []).map((p) => overlay(p, byId[p.id]));
+  rows.forEach((row) => {
+    if (list.some((p) => p.id === row.id)) return;
+    list.push(overlay({ id: row.id, name: row.name, category: row.category, desc: row.description || "", price: Number(row.price) || 0 }, row));
+  });
+  return list;
+}
+
 async function one(catalog, id) {
   const base = catalog.productById(id);
   if (!base) return null;
@@ -168,4 +181,4 @@ async function search(catalog, q) {
   return matched;
 }
 
-module.exports = { all, one, seed, save, overlay, search, parseImages };
+module.exports = { all, one, seed, save, overlay, search, parseImages, allForAdmin };

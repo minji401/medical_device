@@ -951,6 +951,43 @@ async function answerProductInquiry(id, answer) {
   return rows[0] || null;
 }
 
+// 관리자 화면: 모든 상품의 문의 (답변 안 한 것 먼저)
+async function listAllInquiries() {
+  const rows = await exec("SELECT * FROM product_inquiries ORDER BY created_at DESC LIMIT 500");
+  return rows.map((row) => ({
+    id: row.id,
+    productId: row.product_id,
+    isSecret: Number(row.is_secret) === 1,
+    status: String(row.answer || "").trim() ? "ANSWERED" : "PENDING",
+    content: row.content || "",
+    answer: row.answer || "",
+    answeredAt: row.answered_at || "",
+    author: maskPersonName(row.author_name),
+    createdAt: row.created_at
+  }));
+}
+
+// 관리자 화면: 최근 후기
+async function listRecentReviews() {
+  const rows = await exec("SELECT * FROM product_reviews ORDER BY created_at DESC LIMIT 300");
+  return rows.map((row) => ({
+    id: row.id,
+    productId: row.product_id,
+    rating: Number(row.rating) || 5,
+    optionText: row.option_text || "",
+    content: row.content || "",
+    author: maskPersonName(row.author_name),
+    createdAt: row.created_at
+  }));
+}
+
+async function deleteReview(id) {
+  const rows = await exec("SELECT id FROM product_reviews WHERE id = ? LIMIT 1", [id]);
+  if (!rows.length) return false;
+  await exec("DELETE FROM product_reviews WHERE id = ?", [id]);
+  return true;
+}
+
 async function getShopProfile(userId) {
   if (!userId) return null;
   const rows = await exec("SELECT * FROM shop_profiles WHERE user_id = ? LIMIT 1", [userId]);
@@ -1773,6 +1810,9 @@ module.exports = {
   listProductInquiries,
   createProductInquiry,
   answerProductInquiry,
+  listAllInquiries,
+  listRecentReviews,
+  deleteReview,
   getShopProfile,
   upsertShopProfile,
   withdrawUser,
