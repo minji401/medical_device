@@ -147,6 +147,9 @@ app.get("/robots.txt", (_req, res) => {
       "Disallow: /api/",
       "",
       "Sitemap: https://hyundaimedi.com/sitemap.xml",
+      "",
+      // Daum 웹마스터도구 사이트 소유 확인 (지우면 Daum 등록이 풀릴 수 있음)
+      "#DaumWebMasterTool:4d6305ef4f5d2395c6f05a36aa67ef4f911f717cb9ecf8efb1dfaf80e52840dc:51hRLgTJBLVdxbR1mhmmuw==",
       ""
     ].join("\n")
   );
