@@ -132,3 +132,37 @@ test("화면과 서버가 같은 결제 금액 계산을 쓴다", () => {
   const app = fs.readFileSync(path.join(__dirname, "..", "js", "app.js"), "utf8");
   assert.ok(!/copay\(p\.price\)/.test(app), "화면에서 할인가를 무시한 계산이 남아 있으면 안 된다");
 });
+
+test("올린 상품 사진은 서버 폴더가 아니라 DB에 저장되고 그 주소로 열린다", async () => {
+  const fs = require("fs");
+  const path = require("path");
+  const server = await start();
+  try {
+    const admin = await tokenFor(server, "photo-admin@example.com", "01066660021", "admin");
+    const dir = path.join(__dirname, "..", "uploads", "products");
+    const before = fs.existsSync(dir) ? fs.readdirSync(dir).length : 0;
+    const png = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.from("test-image-bytes")]);
+    const form = new FormData();
+    form.append("image", new Blob([png], { type: "image/png" }), "t.png");
+    const res = await fetch(server.base + "/api/admin/upload", {
+      method: "POST",
+      headers: { Authorization: "Bearer " + admin, "X-Requested-With": "fetch" },
+      body: form
+    });
+    const data = await res.json();
+    assert.equal(res.status, 200, JSON.stringify(data));
+    assert.match(data.url, /^\/uploads\/products\/[\w-]+\.png$/);
+    const after = fs.existsSync(dir) ? fs.readdirSync(dir).length : 0;
+    assert.equal(after, before, "서버 폴더에 파일을 쓰면 안 된다");
+
+    const img = await fetch(server.base + data.url);
+    assert.equal(img.status, 200);
+    assert.equal(img.headers.get("content-type"), "image/png");
+    assert.deepEqual(Buffer.from(await img.arrayBuffer()), png);
+
+    const missing = await fetch(server.base + "/uploads/products/0-nope.png");
+    assert.equal(missing.status, 404);
+  } finally {
+    await server.stop();
+  }
+});

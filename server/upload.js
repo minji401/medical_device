@@ -1,10 +1,7 @@
-const fs = require("fs");
-const path = require("path");
 const crypto = require("crypto");
 const multer = require("multer");
 
 const ALLOWED = { "image/jpeg": ".jpg", "image/png": ".png", "image/webp": ".webp" };
-const UPLOAD_DIR = path.join(__dirname, "..", "uploads", "products");
 
 function detectImageMime(buffer) {
   if (!Buffer.isBuffer(buffer) || buffer.length < 12) return "";
@@ -40,6 +37,9 @@ const uploadImage = multer({
   }
 }).single("image");
 
+// 상품 사진은 서버 폴더가 아니라 데이터베이스에 저장한다.
+// (Render는 배포하거나 서버가 다시 켜질 때 서버 폴더의 파일을 지우기 때문)
+// 형식 검사는 바로(동기로) 하고, 저장은 Promise로 돌려준다.
 function saveProductImage(file) {
   if (!file || !file.buffer) {
     const err = new Error("파일을 선택해 주세요.");
@@ -58,10 +58,9 @@ function saveProductImage(file) {
     err.status = 400;
     throw err;
   }
-  fs.mkdirSync(UPLOAD_DIR, { recursive: true });
   const name = Date.now() + "-" + crypto.randomBytes(6).toString("hex") + ext;
-  fs.writeFileSync(path.join(UPLOAD_DIR, name), file.buffer);
-  return "/uploads/products/" + name;
+  const db = require("./db");
+  return db.saveProductImage(name, detectedMime, file.buffer).then(() => "/uploads/products/" + name);
 }
 
 module.exports = { uploadImage, saveProductImage, detectImageMime };

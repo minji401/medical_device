@@ -371,6 +371,16 @@ async function init() {
       created_at TEXT NOT NULL
     )`
   );
+  // 관리자가 올린 상품 사진 (base64 글자로 저장해 Postgres·SQLite 모두 같은 방식으로 다룬다)
+  await exec(
+    `CREATE TABLE IF NOT EXISTS product_images (
+      name TEXT PRIMARY KEY,
+      mime TEXT NOT NULL,
+      size INTEGER NOT NULL,
+      data TEXT NOT NULL,
+      created_at TEXT NOT NULL
+    )`
+  );
   await exec(
     `CREATE TABLE IF NOT EXISTS password_help_requests (
       id TEXT PRIMARY KEY,
@@ -986,6 +996,19 @@ async function deleteReview(id) {
   if (!rows.length) return false;
   await exec("DELETE FROM product_reviews WHERE id = ?", [id]);
   return true;
+}
+
+async function saveProductImage(name, mime, buffer) {
+  await exec(
+    "INSERT INTO product_images (name, mime, size, data, created_at) VALUES (?, ?, ?, ?, ?)",
+    [name, mime, buffer.length, buffer.toString("base64"), new Date().toISOString()]
+  );
+}
+
+async function findProductImage(name) {
+  const rows = await exec("SELECT mime, data FROM product_images WHERE name = ? LIMIT 1", [name]);
+  if (!rows[0]) return null;
+  return { mime: rows[0].mime, buffer: Buffer.from(rows[0].data, "base64") };
 }
 
 async function getShopProfile(userId) {
@@ -1811,6 +1834,8 @@ module.exports = {
   createProductInquiry,
   answerProductInquiry,
   listAllInquiries,
+  saveProductImage,
+  findProductImage,
   listRecentReviews,
   deleteReview,
   getShopProfile,

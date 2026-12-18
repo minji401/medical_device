@@ -107,6 +107,16 @@ const staticOpts = { dotfiles: "deny", index: false, fallthrough: true, maxAge: 
 const uploadStaticOpts = { dotfiles: "deny", index: false, fallthrough: true, maxAge: IS_PROD ? "30d" : 0 };
 app.use("/css", express.static(path.join(ROOT, "css"), staticOpts));
 app.use("/js", express.static(path.join(ROOT, "js"), staticOpts));
+// 상품 사진: 데이터베이스에 저장된 사진을 먼저 찾고, 없으면 예전처럼 서버 폴더에서 찾는다
+app.get("/uploads/products/:name", asyncHandler(async (req, res, next) => {
+  const name = String(req.params.name || "");
+  if (!/^[\w-]+\.(jpg|png|webp)$/.test(name)) return next();
+  const img = await db.findProductImage(name);
+  if (!img) return next();
+  res.set("Content-Type", img.mime);
+  res.set("Cache-Control", IS_PROD ? "public, max-age=31536000, immutable" : "no-cache");
+  res.send(img.buffer);
+}));
 app.use("/uploads", express.static(path.join(ROOT, "uploads"), uploadStaticOpts));
 
 pages.forEach((name) => {
@@ -1240,7 +1250,7 @@ app.post("/api/admin/upload", requireAdmin, (req, res) => {
   uploadImage(req, res, async (err) => {
     if (err) return res.status(err.status || 400).json({ error: err.message || "업로드에 실패했습니다." });
     try {
-      const url = saveProductImage(req.file);
+      const url = await saveProductImage(req.file);
       await db.writeAudit(req.user.id, "admin_upload", url, req.ip || "");
       res.json({ ok: true, url });
     } catch (saveErr) {
