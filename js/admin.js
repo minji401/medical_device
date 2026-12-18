@@ -329,7 +329,10 @@
   async function loadProductEdit(id) {
     const form = $("#product-form");
     await fetchProducts(false);
-    const p = (state.products || []).find((x) => x.id === id);
+    const isNew = id === "new";
+    const p = isNew
+      ? { id: "", name: "", price: "", salePrice: "", stock: 0, category: "", desc: "", isHygiene: false, isActive: true, images: [] }
+      : (state.products || []).find((x) => x.id === id);
     if (!p) {
       toast("상품을 찾을 수 없습니다.");
       location.hash = "#products";
@@ -337,7 +340,7 @@
     }
     const cat = form.category;
     cat.innerHTML = `<option value="">분류 선택</option>` + state.categories.map((c) => `<option value="${esc(c.id)}">${esc(c.name)}</option>`).join("");
-    $("#admin-product-title").textContent = p.name + " 수정";
+    $("#admin-product-title").textContent = isNew ? "새 상품 등록" : p.name + " 수정";
     form.id.value = p.id;
     form.name.value = p.name || "";
     form.price.value = p.price || "";
@@ -430,10 +433,12 @@
       e.preventDefault();
       showFormError("#admin-error", "");
       try {
-        await api("/api/admin/products/" + encodeURIComponent(form.id.value), {
-          method: "PATCH",
+        const isNew = !form.id.value;
+        if (isNew && !form.category.value) return showFormError("#admin-error", "분류를 선택해 주세요.");
+        await api(isNew ? "/api/admin/products" : "/api/admin/products/" + encodeURIComponent(form.id.value), {
+          method: isNew ? "POST" : "PATCH",
           body: JSON.stringify({
-            id: form.id.value,
+            id: form.id.value || undefined,
             name: form.name.value,
             price: form.price.value,
             sale_price: form.sale_price.value,
@@ -446,7 +451,7 @@
             is_active: form.is_active.checked
           })
         });
-        toast("상품을 저장했습니다.");
+        toast(isNew ? "새 상품을 등록했습니다. 쇼핑몰에 바로 나옵니다." : "상품을 저장했습니다.");
         state.products = null;
         loadSummary().catch(() => {});
         location.hash = "#products";

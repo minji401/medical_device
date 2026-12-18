@@ -545,19 +545,16 @@ function badgeLabel(b) {
 function priceHTML(p) {
   const g = productGroup(p);
   const period = p.period ? p.period + " " : "";
+  const onSale = basePrice(p) < Number(p.price);
   if (g === "welfare") {
     return `<div class="full">${p.mode === "rent" ? "월 대여가 " : "판매가 "}${won(p.price)}</div>
-        <div class="now">${period}${won(copay(p.price))}</div>
-        <small>일반 대상자 본인부담금 15%</small>`;
+        <div class="now">${period}${won(payPrice(p))}</div>
+        <small>${onSale ? `할인가 ${won(basePrice(p))} 기준 · ` : "일반 대상자 "}본인부담금 15%</small>`;
   }
-  if (g === "disability") {
-    return `<div class="full plain">${p.mode === "rent" ? "월 대여가" : "판매가"}</div>
-        <div class="now">${won(p.price)}</div>
-        <small>보조기기 급여 가능 여부 상담</small>`;
-  }
-  return `<div class="full plain">${p.mode === "rent" ? "월 대여가" : "판매가"}</div>
-        <div class="now">${won(p.price)}</div>
-        <small>비급여 · 일반 구매</small>`;
+  const label = p.mode === "rent" ? "월 대여가" : "판매가";
+  return `<div class="full plain">${onSale ? `${label} <s>${won(p.price)}</s>` : label}</div>
+        <div class="now">${won(payPrice(p))}</div>
+        <small>${g === "disability" ? "보조기기 급여 가능 여부 상담" : "비급여 · 일반 구매"}</small>`;
 }
 
 function productImages(p) {
@@ -725,8 +722,7 @@ function renderCards(selector, list) {
 function cartLinePay(item) {
   const p = productById(item.id);
   if (!p) return 0;
-  const unit = isWelfare(p) ? copay(p.price) : (p.salePrice || p.price);
-  return unit * (Number(item.qty) || 1);
+  return payPrice(p) * (Number(item.qty) || 1);
 }
 
 function selectedCartIds() {
@@ -1104,20 +1100,21 @@ function initProduct() {
     return;
   }
   const g = productGroup(p);
-  const pay15 = copay(p.price, 0.15);
-  const pay9 = copay(p.price, 0.09);
-  const pay6 = copay(p.price, 0.06);
+  const pay15 = payPrice(p);
+  const pay9 = copay(basePrice(p), 0.09);
+  const pay6 = copay(basePrice(p), 0.06);
+  const saleNote = basePrice(p) < Number(p.price) ? ` <s>${won(p.price)}</s> ${won(basePrice(p))}` : ` ${won(p.price)}`;
   document.title = p.name + " | 현대 의료기";
   const priceBox = g === "welfare"
-    ? `<div class="full">${p.period ? "월 대여가" : "판매가"} ${won(p.price)}</div>
+    ? `<div class="full">${p.period ? "월 대여가" : "판매가"}${saleNote}</div>
           <div class="now">${p.period ? "월 " : ""}${won(pay15)}</div>
           <small>일반 15% 기준 본인부담금 · 감경 9% ${won(pay9)} · 6% ${won(pay6)} · 기초 0원</small>`
     : g === "disability"
-      ? `<div class="full">판매가</div>
-          <div class="now">${won(p.price)}</div>
+      ? `<div class="full">판매가${saleNote === " " + won(p.price) ? "" : " <s>" + won(p.price) + "</s>"}</div>
+          <div class="now">${won(basePrice(p))}</div>
           <small>장애인 보조기기 급여 대상 여부는 장애 유형·소견서로 안내합니다. 표시 가격은 상담 전 예시입니다.</small>`
-      : `<div class="full">판매가</div>
-          <div class="now">${won(p.price)}</div>
+      : `<div class="full">판매가${saleNote === " " + won(p.price) ? "" : " <s>" + won(p.price) + "</s>"}</div>
+          <div class="now">${won(basePrice(p))}</div>
           <small>비급여 일반 구매 상품입니다. 장기요양 한도와 별개입니다.</small>`;
   const specRows = Object.entries(p.specs || {}).map(([k, v]) => `<tr><th>${esc(k)}</th><td>${esc(v)}</td></tr>`).join("");
   box.innerHTML = `
@@ -1323,7 +1320,7 @@ function initProduct() {
     refreshAuth().then((user) => {
       if (isAdminUser(user)) {
         const link = document.createElement("a");
-        link.href = "admin.html#id=" + encodeURIComponent(p.id);
+        link.href = (user.adminPath || "/admin.html") + "#product-edit/" + encodeURIComponent(p.id);
         link.className = "admin-edit";
         link.textContent = "수정하기";
         box.querySelector(".buybox").appendChild(link);
@@ -2617,7 +2614,7 @@ function initCheckout() {
         const p = productById(i.id);
         if (!p) return "";
         if (p.isHygiene || p.is_hygiene_product) hygieneNames.push(p.name);
-        const unit = isWelfare(p) ? copay(p.price) : (p.salePrice || p.price);
+        const unit = payPrice(p);
         const pay = unit * i.qty;
         sum += pay;
         return `<div class="cart-item is-checkout">

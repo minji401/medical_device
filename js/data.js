@@ -1037,6 +1037,17 @@ function copay(price, rate) {
   return Math.round(price * (rate == null ? 0.15 : rate));
 }
 
+// 할인가가 있으면 할인가, 없으면 판매가 (복지용구는 이 금액의 15%를 본인부담으로 결제)
+function basePrice(p) {
+  const sale = Number(p && p.salePrice);
+  return sale > 0 && sale < Number(p.price) ? sale : Number(p.price) || 0;
+}
+
+// 실제 결제 금액 1개당 (서버 결제 금액과 같은 계산)
+function payPrice(p) {
+  return isWelfare(p) ? copay(basePrice(p)) : basePrice(p);
+}
+
 function won(n) {
   return n.toLocaleString("ko-KR") + "원";
 }

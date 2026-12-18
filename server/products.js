@@ -59,11 +59,28 @@ function overlay(catalog, row) {
   });
 }
 
+// 관리자가 새로 등록해 data.js 목록에 없는 상품의 기본 모양 (분류에서 그룹·구매/대여 방식을 가져온다)
+function baseFromRow(catalog, row) {
+  const meta = (catalog.CATEGORIES || []).find((c) => c.id === row.category) || {};
+  const mode = meta.mode === "rent" ? "rent" : "buy";
+  return {
+    id: row.id,
+    name: row.name,
+    category: row.category || "",
+    group: meta.group || "uninsured",
+    mode,
+    period: mode === "rent" ? "월" : undefined,
+    price: Number(row.price) || 0,
+    desc: row.description || "",
+    badges: [],
+    specs: {},
+    custom: true
+  };
+}
+
+// 판매 중인 상품: data.js 상품에 관리자 값을 덮고, 관리자가 새로 등록한 상품도 함께
 async function all(catalog) {
-  const rows = await db.listProducts();
-  const byId = {};
-  rows.forEach((row) => { byId[row.id] = row; });
-  return (catalog.PRODUCTS || []).map((p) => overlay(p, byId[p.id])).filter((p) => p.isActive !== false);
+  return (await allForAdmin(catalog)).filter((p) => p.isActive !== false);
 }
 
 // 관리자 목록: 판매중지 상품까지, 카탈로그에 없는 직접 등록 상품도 함께
@@ -72,17 +89,19 @@ async function allForAdmin(catalog) {
   const byId = {};
   rows.forEach((row) => { byId[row.id] = row; });
   const list = (catalog.PRODUCTS || []).map((p) => overlay(p, byId[p.id]));
-  rows.forEach((row) => {
-    if (list.some((p) => p.id === row.id)) return;
-    list.push(overlay({ id: row.id, name: row.name, category: row.category, desc: row.description || "", price: Number(row.price) || 0 }, row));
+  const known = {};
+  list.forEach((p) => { known[p.id] = true; });
+  rows.slice().reverse().forEach((row) => {
+    if (known[row.id]) return;
+    list.push(overlay(baseFromRow(catalog, row), row));
   });
   return list;
 }
 
 async function one(catalog, id) {
   const base = catalog.productById(id);
-  if (!base) return null;
   const row = await db.findProduct(id);
+  if (!base) return row ? overlay(baseFromRow(catalog, row), row) : null;
   return overlay(base, row);
 }
 
@@ -162,21 +181,6 @@ async function search(catalog, q) {
     if (hitIds[p.id]) return true;
     const hay = compactText([p.name, p.desc, p.description, p.category, catName[p.category] || ""].join(""));
     return hay.indexOf(needle) >= 0;
-  });
-  dbHits.forEach((row) => {
-    if (matched.some((p) => p.id === row.id)) return;
-    matched.push(overlay({
-      id: row.id,
-      name: row.name,
-      category: row.category,
-      desc: row.description || "",
-      price: Number(row.price) || 0,
-      mode: "buy",
-      badges: [],
-      rating: 0,
-      reviews: 0,
-      specs: {}
-    }, row));
   });
   return matched;
 }

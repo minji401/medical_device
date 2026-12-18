@@ -72,7 +72,7 @@ const ADMIN_URL_PATH = String(process.env.ADMIN_URL_PATH || "hyundai-control-99"
 const asyncHandler = (fn) => (req, res, next) => Promise.resolve(fn(req, res, next)).catch(next);
 
 const catalog = vm.runInNewContext(
-  fs.readFileSync(path.join(ROOT, "js", "data.js"), "utf8") + "\n({ PRODUCTS, GROUPS, CATEGORIES, copay, productById, productGroup, isWelfare })"
+  fs.readFileSync(path.join(ROOT, "js", "data.js"), "utf8") + "\n({ PRODUCTS, GROUPS, CATEGORIES, copay, productById, productGroup, isWelfare, basePrice, payPrice, productFrom })"
 );
 const SITE = (process.env.SITE_URL || "https://hyundaimedi.com").replace(/\/$/, "");
 
@@ -173,7 +173,7 @@ app.get("/robots.txt", (_req, res) => {
   );
 });
 
-app.get("/sitemap.xml", (_req, res) => {
+app.get("/sitemap.xml", asyncHandler(async (_req, res) => {
   const urls = [
     xmlUrl(SITE + "/", "weekly", "1.0"),
     xmlUrl(SITE + "/shop.html", "weekly", "1.0"),
@@ -193,7 +193,7 @@ app.get("/sitemap.xml", (_req, res) => {
       "0.6"
     ));
   });
-  (catalog.PRODUCTS || []).forEach((p) => {
+  (await productStore.all(catalog)).forEach((p) => {
     urls.push(xmlUrl(SITE + "/product.html?id=" + encodeURIComponent(p.id), "monthly", "0.5"));
   });
   res.type("application/xml").send(
@@ -202,7 +202,55 @@ app.get("/sitemap.xml", (_req, res) => {
     urls.join("\n") +
     "\n</urlset>\n"
   );
-});
+}));
+
+// 쇼핑몰 화면이 관리자에서 고친 상품 정보를 쓰도록, data.js 바로 다음에 읽는 스크립트.
+// 새로 등록한 상품은 목록 맨 앞에 나온다.
+// data.js 기본값과 다른 부분과 관리자가 새로 등록한 상품만 보낸다.
+function sameList(a, b) {
+  return JSON.stringify(a || []) === JSON.stringify(b || []);
+}
+app.get("/js/catalog-live.js", asyncHandler(async (_req, res) => {
+  const list = await productStore.allForAdmin(catalog);
+  const changes = [];
+  list.forEach((p) => {
+    const base = catalog.productById(p.id);
+    if (!base) {
+      changes.push({ id: p.id, add: {
+        id: p.id, name: p.name, category: p.category, group: p.group, mode: p.mode, period: p.period,
+        price: p.price, salePrice: p.salePrice || null, desc: p.desc || "", images: p.images || [],
+        thumbnail: p.thumbnail || "", specs: {}, badges: [], custom: true
+      }, off: p.isActive === false });
+      return;
+    }
+    const set = {};
+    if (p.name !== base.name) set.name = p.name;
+    if (Number(p.price) !== Number(base.price)) set.price = Number(p.price);
+    if (p.salePrice) set.salePrice = Number(p.salePrice);
+    if ((p.desc || "") !== (base.desc || "")) set.desc = p.desc;
+    if (p.category && p.category !== base.category) set.category = p.category;
+    if ((p.images || []).length && !sameList(p.images, base.images)) set.images = p.images;
+    if (p.thumbnail && p.thumbnail !== base.thumbnail) set.thumbnail = p.thumbnail;
+    const off = p.isActive === false;
+    if (Object.keys(set).length || off) changes.push({ id: p.id, set, off });
+  });
+  const json = JSON.stringify(changes).replace(/</g, "\\u003c").replace(/\u2028/g, "\\u2028").replace(/\u2029/g, "\\u2029");
+  res.set("Cache-Control", "no-cache");
+  res.type("application/javascript").send(
+    "/* 관리자에서 고친 상품 정보 */\n(function (changes) {\n" +
+    "  if (typeof PRODUCTS === \"undefined\") return;\n" +
+    "  changes.forEach(function (c) {\n" +
+    "    try {\n" +
+    "      var p = productById(c.id);\n" +
+    "      if (!p && c.add) { p = productFrom(c.add); PRODUCTS.unshift(p); }\n" +
+    "      if (!p) return;\n" +
+    "      if (c.set) Object.assign(p, c.set);\n" +
+    "      if (c.off) PRODUCTS.splice(PRODUCTS.indexOf(p), 1);\n" +
+    "    } catch (e) {}\n" +
+    "  });\n" +
+    "})(" + json + ");\n"
+  );
+}));
 
 function normalizePhone(raw) {
   return String(raw || "").replace(/\D/g, "");
@@ -342,6 +390,8 @@ function publicUser(user) {
     shopRole: user.shopRole || "user",
     isSuperAdmin: Boolean(user.isSuperAdmin),
     isAdmin,
+    // 관리자에게만 관리자 화면 주소를 알려 준다 (상품 페이지의 '수정하기' 링크용)
+    adminPath: isAdmin ? "/" + ADMIN_URL_PATH : undefined,
     marketingAgreed: Boolean(user.marketingAgreed)
   };
 }
@@ -948,8 +998,7 @@ app.post("/api/logout", asyncHandler(async (req, res) => {
 }));
 
 function unitPrice(product) {
-  if (product.salePrice) return product.salePrice;
-  return catalog.isWelfare(product) ? catalog.copay(product.price) : product.price;
+  return catalog.payPrice(product);
 }
 
 async function buildItems(rawItems) {
@@ -1203,6 +1252,11 @@ app.post("/api/admin/upload", requireAdmin, (req, res) => {
 app.post("/api/admin/products", requireAdmin, asyncHandler(async (req, res) => {
   if (!String(req.body.name || "").trim() || !Number(req.body.price)) {
     return res.status(400).json({ error: "상품명과 가격을 입력해 주세요." });
+  }
+  // 새 상품 등록: 기존 상품을 덮어쓰지 않도록 번호는 서버가 새로 만든다
+  delete req.body.id;
+  if (!(catalog.CATEGORIES || []).some((c) => c.id === req.body.category)) {
+    return res.status(400).json({ error: "분류를 선택해 주세요." });
   }
   const saved = await productStore.save(req.body);
   res.json({ product: saved });
